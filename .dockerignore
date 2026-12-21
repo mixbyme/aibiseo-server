@@ -1,0 +1,12 @@
+# 비밀 값·로컬 데이터·빌드 결과는 이미지에 넣지 않는다
+**/.env
+**/.env.*
+server/.local
+**/node_modules
+server/dist
+AIBiseo
+AIBiseo.xcodeproj
+android
+design
+macbridge
+.git

@@ -1,0 +1,12 @@
+# 클라우드(Render 등) 배포용: 로컬 서버와 같은 기능(구글 로그인·앱 업데이트·폰 조작)을 PostgreSQL(DATABASE_URL) 위에서 돌린다.
+# 빌드 위치(context)는 저장소 맨 위(supabase/migrations 를 함께 넣기 위해). 비밀 값은 넣지 않고 배포 환경 변수로 준다.
+FROM node:24-slim
+WORKDIR /app/server
+COPY server/package.json server/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY server/ ./
+COPY supabase/migrations ../supabase/migrations
+ENV HOST=0.0.0.0 NODE_ENV=production LOCAL_DATA_DIR=/tmp/aibiseo
+USER node
+EXPOSE 8787
+CMD ["npx", "tsx", "local/main.ts"]
