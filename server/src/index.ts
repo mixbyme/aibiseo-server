@@ -8,9 +8,6 @@ import { postgresDb } from './db.js';
 import { buildAi } from './ai/setup.js';
 import { buildConnections, loadKeyBox } from './connections/setup.js';
 import { GoogleLinks } from './google/service.js';
-import { buildCalls } from './calls/setup.js';
-import { attachRelay } from './calls/ws.js';
-import type { Server } from 'node:http';
 import { testMode } from './usage.js';
 import { relaxRunLimits } from './team/orchestrator.js';
 
@@ -23,7 +20,6 @@ if (process.env.UNLIMITED_TESTING === '1') {
 const config = loadConfig();
 const db = postgresDb(config.DATABASE_URL);
 const { router, prices } = buildAi(config);
-const calls = buildCalls(process.env, db, prices, router);
 const connections = buildConnections(process.env, db);
 const keyBox = loadKeyBox(process.env);
 const google = keyBox ? new GoogleLinks({ db, box: keyBox, clientId: process.env.GOOGLE_IOS_CLIENT_ID || undefined }) : undefined;
@@ -33,7 +29,6 @@ const app = createApp({
   verify: supabaseVerifier(config.SUPABASE_URL, config.SUPABASE_JWT_SECRET),
   router,
   prices,
-  calls,
   connections,
   google,
   authConfig: { googleIosClientId: process.env.GOOGLE_IOS_CLIENT_ID || undefined },
@@ -43,9 +38,7 @@ const app = createApp({
 
 const server = serve({ fetch: app.fetch, port: config.PORT, hostname: config.HOST }, (info) => {
   console.log(`AI 비서 서버 실행 중: http://${info.address}:${info.port}`);
-  console.log(calls.available ? 'AI 대신 전화: 사용 가능' : `AI 대신 전화: 꺼짐 (필요: ${calls.missing().join(', ')})`);
 });
-attachRelay(server as Server, calls);
 
 const shutdown = () => {
   server.close();

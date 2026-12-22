@@ -7,7 +7,6 @@ import type { ToolDef } from './types.js';
  */
 export type AssistantAction =
   | { kind: 'call'; contact: string; phone?: string; place?: string }
-  | { kind: 'ai_call'; contact: string; goal: string; phone?: string; place?: string }
   | { kind: 'message'; contact: string; body: string; phone?: string }
   | { kind: 'event'; title: string; start: string; end?: string; location?: string }
   | { kind: 'reminder'; title: string; due?: string }
@@ -42,8 +41,7 @@ export function openServiceTool(services: LinkService[]): ToolDef {
     description:
       `사용자가 연결한 앱(${services.map((s) => `${s}=${LINK_SERVICES[s].name}: ${LINK_SERVICES[s].what}`).join(' / ')})에서 할 일을 부탁하면, ` +
       '그 앱·웹의 해당 화면을 바로 여는 카드를 띄운다. 이 앱들은 외부에서 대신 로그인·주문·결제·신청할 수 있는 방법을 열어 두지 않았다. ' +
-      '그래서 query 에 검색어(검색되는 서비스만)를 넣고, steps 에 사용자가 그 앱에서 할 순서를 2~4줄로 적는다. 대신 했다고 말하지 않는다. ' +
-      '식당 예약처럼 전화로 할 수 있는 일은 AI 대신 전화(propose_ai_call)도 함께 제안할 수 있다.',
+      '그래서 query 에 검색어(검색되는 서비스만)를 넣고, steps 에 사용자가 그 앱에서 할 순서를 2~4줄로 적는다. 대신 했다고 말하지 않는다.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -91,12 +89,6 @@ const PHONE = /^[0-9+\-() ]{3,20}$/;
 
 const CallInput = z.object({
   contact: z.string().trim().min(1).max(40),
-  phone_number: z.string().trim().regex(PHONE).optional(),
-  place_query: z.string().trim().min(1).max(60).optional(),
-});
-const AiCallInput = z.object({
-  contact: z.string().trim().min(1).max(40),
-  goal: z.string().trim().min(2).max(800),
   phone_number: z.string().trim().regex(PHONE).optional(),
   place_query: z.string().trim().min(1).max(60).optional(),
 });
@@ -205,10 +197,10 @@ export const ASSISTANT_TOOLS: ToolDef[] = [
   {
     name: 'propose_call',
     description:
-      '사용자가 "내가 통화할게", "연결해 줘", "전화 앱으로 걸어 줘"처럼 본인이 직접 통화하겠다고 분명히 말할 때만 사용한다(예: "엄마한테 전화 연결해 줘", "내가 얘기할게 010-1234-5678 걸어 줘"). ' +
+      '전화를 걸어 달라는 모든 요청에 사용한다(예: "엄마한테 전화해 줘", "010-1234-5678 걸어 줘", "근처 약국에 전화해 줘"). 통화는 사용자가 직접 한다. ' +
       '앱이 바로 아이폰 전화를 연결한다. 연락처에 있는 사람이면 contact 에 이름·호칭을, ' +
       '사용자가 번호를 말했으면 phone_number 에, 가게·병원·회사처럼 연락처에 없을 곳이면 place_query 에 지도 검색어(예: "강남역 스타벅스")를 넣는다. ' +
-      '그냥 "○○에 전화해 줘/전화해서 ~해 줘"라고 하면 이 도구가 아니라 propose_ai_call 을 쓴다(기본은 AI 가 대신 통화).',
+      'AI 는 대신 통화할 수 없다. "식당에 전화해서 예약해 줘"처럼 부탁하면 전화를 연결하고, 통화에서 말할 내용을 한두 줄로 정리해 준다.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -226,39 +218,6 @@ export const ASSISTANT_TOOLS: ToolDef[] = [
         action: {
           kind: 'call',
           contact: p.data.contact,
-          ...(p.data.phone_number ? { phone: p.data.phone_number } : {}),
-          ...(p.data.place_query ? { place: p.data.place_query } : {}),
-        },
-      };
-    },
-  },
-  {
-    name: 'propose_ai_call',
-    description:
-      '전화 요청의 기본 도구. AI 가 사용자 대신 전화해서 처리하고 끝나면 결과를 보고한다(예: "식당에 전화해서 내일 7시 4명 예약해 줘", "병원에 전화해서 진료 시간 물어봐 줘", "엄마한테 전화해서 오늘 늦는다고 전해 줘"). ' +
-      '서버의 AI 가 실제로 전화를 걸어 상대와 한국어로 대화하고 결과를 보고한다. 사용자가 카드에서 확인 버튼을 눌러야 전화가 걸린다. ' +
-      'goal 에는 상대에게 전할 목적과 필요한 조건(날짜·시간·인원·이름 등 사용자가 말한 사실만)을 구체적으로 쓴다. 모르는 조건은 지어내지 말고 먼저 사용자에게 묻는다. ' +
-      '번호는 phone_number(사용자가 말한 번호) 또는 place_query(지도 검색어) 또는 contact(연락처 이름)로 찾는다. ' +
-      '긴급 신고(112·119 등), 장난·괴롭힘·영업 전화, 다른 사람인 척하기, 결제·인증번호 전달은 하지 않는다.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        contact: { type: 'string', description: '전화할 상대 이름(가게·기관·사람)' },
-        goal: { type: 'string', description: '통화 목적과 조건. 예: "내일(12월 20일) 저녁 7시 4명 예약. 예약자 이름 이용호."' },
-        phone_number: { type: 'string', description: '사용자가 말한 번호 (선택)' },
-        place_query: { type: 'string', description: '지도 검색어 (선택)' },
-      },
-      required: ['contact', 'goal'],
-    },
-    run: async (input) => {
-      const p = AiCallInput.safeParse(input);
-      if (!p.success) return invalid(p.error);
-      return {
-        result: `'${p.data.contact}' AI 대신 전화 카드를 보여 줬다. ${NOT_DONE} 카드에서 번호와 부탁할 내용을 확인한 뒤 'AI 에게 전화 맡기기'를 누르면 AI 가 전화를 건다.`,
-        action: {
-          kind: 'ai_call',
-          contact: p.data.contact,
-          goal: p.data.goal,
           ...(p.data.phone_number ? { phone: p.data.phone_number } : {}),
           ...(p.data.place_query ? { place: p.data.place_query } : {}),
         },

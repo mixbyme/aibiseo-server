@@ -53,7 +53,6 @@ echo "  │ 앱 설정 > 서버에 이 주소를 넣으세요 (API·인증 둘 �
 echo "  └──────────────────────────────────────────────────────────────"
 echo ""
 
-# AI 대신 전화(Twilio)는 https 공개 주소가 필요해서 그대로 넘겨준다.
 # 서버만 멈췄다 다시 떠도(코드 수정 반영 등) 터널과 주소는 그대로 유지된다. 끝내려면 Ctrl+C.
 trap 'kill $TUNNEL_PID 2>/dev/null || true; exit 0' INT TERM
 while true; do

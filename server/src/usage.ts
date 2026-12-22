@@ -2,8 +2,6 @@ import type { Db } from './db.js';
 import type { Tier, Usage } from './ai/types.js';
 
 export interface PlanStatus {
-  dailyAiCallLimit: number;
-  todayAiCalls: number;
   planId: string;
   planName: string;
   allowedTiers: string[];
@@ -34,15 +32,10 @@ export async function planStatus(db: Db, userId: string): Promise<PlanStatus> {
       allowed_tiers: string[];
       monthly_cost_limit_usd: string;
       daily_request_limit: number;
-      daily_ai_call_limit: number;
-      today_ai_calls: string;
       month_cost: string | null;
       today_requests: string;
     }>(
-      `select p.plan_id, pl.name, pl.allowed_tiers, pl.monthly_cost_limit_usd, pl.daily_request_limit, pl.daily_ai_call_limit,
-              (select count(*) from public.phone_calls c
-                where c.user_id = p.id and c.created_at >= ${DAY_START}
-                  and c.provider_call_id is not null) as today_ai_calls,
+      `select p.plan_id, pl.name, pl.allowed_tiers, pl.monthly_cost_limit_usd, pl.daily_request_limit,
               (select coalesce(sum(cost_usd), 0) from public.usage_events u
                 where u.user_id = p.id and u.created_at >= ${MONTH_START}) as month_cost,
               (select count(*) from public.usage_events u
@@ -57,7 +50,6 @@ export async function planStatus(db: Db, userId: string): Promise<PlanStatus> {
     if (testMode.unlimited) {
       r.daily_request_limit = UNLIMITED;
       r.monthly_cost_limit_usd = String(UNLIMITED);
-      r.daily_ai_call_limit = UNLIMITED;
       r.allowed_tiers = ['light', 'standard', 'heavy'];
     }
     return {
@@ -68,8 +60,6 @@ export async function planStatus(db: Db, userId: string): Promise<PlanStatus> {
       dailyRequestLimit: r.daily_request_limit,
       monthCostUsd: Number(r.month_cost ?? 0),
       todayRequests: Number(r.today_requests),
-      dailyAiCallLimit: r.daily_ai_call_limit,
-      todayAiCalls: Number(r.today_ai_calls),
     };
   });
 }

@@ -16,11 +16,6 @@ import { jwtVerifier } from '../src/auth.js';
 import { buildAi } from '../src/ai/setup.js';
 import { buildConnections, loadKeyBox } from '../src/connections/setup.js';
 import { GoogleLinks } from '../src/google/service.js';
-import { buildCalls } from '../src/calls/setup.js';
-import { MacPhone } from '../src/calls/macphone.js';
-import { homedir } from 'node:os';
-import { attachRelay } from '../src/calls/ws.js';
-import type { Server } from 'node:http';
 import { localAuth } from './local-auth.js';
 import { openPgliteDb } from './pglite-db.js';
 import { openPostgresDb } from './postgres-db.js';
@@ -85,20 +80,6 @@ const jwtSecret = env.JWT_SECRET?.trim() || readFileSync(secretPath, 'utf8').tri
 
 const { db, pg, applied } = cloud ? await openPostgresDb(env.DATABASE_URL!, { max: Number(process.env.DATABASE_POOL_MAX) || 5 }) : await openPgliteDb(join(env.LOCAL_DATA_DIR, 'db'));
 const { router, prices, providers } = buildAi({ ...env, anthropicSignedIn: antSignedInChecker() });
-// Mac 전화(사용자 아이폰 번호): 같은 Mac 의 "AI 전화 도우미" 앱이 붙을 때 쓰는 비밀 키를 만들고, 도우미 설정 파일에 적어 둔다.
-const macKeyPath = join(env.LOCAL_DATA_DIR, 'macphone-key');
-if (!existsSync(macKeyPath)) writeFileSync(macKeyPath, randomBytes(24).toString('base64url'), { mode: 0o600 });
-const macKey = readFileSync(macKeyPath, 'utf8').trim();
-// (클라우드에서는 Mac 전화 도우미를 쓰지 않는다)
-let macPhone: MacPhone | undefined;
-if (!cloud) {
-  const bridgeDir = join(homedir(), 'Library', 'Application Support', 'AIBiseoCallBridge');
-  mkdirSync(bridgeDir, { recursive: true });
-  writeFileSync(join(bridgeDir, 'config.json'), JSON.stringify({ server: `ws://127.0.0.1:${env.PORT}`, key: macKey }), { mode: 0o600 });
-  macPhone = new MacPhone({ key: macKey, localBase: `ws://127.0.0.1:${env.PORT}` });
-}
-const calls = buildCalls(process.env, db, prices, router, macPhone);
-macPhone?.bindStatus((id, params) => calls.onStatus(id, params));
 const connections = buildConnections(process.env, db, env.LOCAL_DATA_DIR);
 const keyBox = loadKeyBox(process.env, env.LOCAL_DATA_DIR);
 const google = keyBox ? new GoogleLinks({ db, box: keyBox, clientId: env.GOOGLE_IOS_CLIENT_ID }) : undefined;
@@ -170,7 +151,6 @@ app.route(
     verify: jwtVerifier({ issuer, keys: async () => { throw new Error('로컬 모드는 HS256 만 사용'); }, hsSecret: jwtSecret }),
     router,
     prices,
-    calls,
     connections,
     google,
     authConfig: { googleIosClientId: env.GOOGLE_IOS_CLIENT_ID, googleWebClientId: env.GOOGLE_WEB_CLIENT_ID, kakao: Boolean(kakaoLogin), apple: appleIds.length > 0, phone: Boolean(sendSms) },
@@ -194,7 +174,6 @@ const server = serve({ fetch: app.fetch, port: env.PORT, hostname: env.HOST }, (
       `  인증(Supabase 대역) : ${publicUrl}  · 공개용 키: ${env.LOCAL_PUBLISHABLE_KEY}`,
       `  데이터 저장 위치    : ${env.LOCAL_DATA_DIR}`,
       `  새로 적용한 마이그레이션 : ${applied.length ? applied.join(', ') : '없음'}`,
-      `  AI 대신 전화        : ${calls.available ? '사용 가능' : `꺼짐 — 필요: ${calls.missing().join(', ')}`}`,
       `  앱 업데이트(SideStore): ${updates.available ? `켜짐 · 주인 ${owners.length}명 · 소스 주소는 .local/sidestore-key 참고` : '꺼짐 (Claude 연결 후 APP_UPDATE_ENABLED=1 로 켬)'}`,
       `  사용 한도           : ${testMode.unlimited ? '무제한 (테스트 모드 — server/.env 의 UNLIMITED_TESTING=1)' : '기본 요금제 한도'}`,
       `  구글 로그인         : ${env.GOOGLE_IOS_CLIENT_ID ? '사용 가능' : '꺼짐 — server/.env 에 GOOGLE_IOS_CLIENT_ID 필요'}`,
@@ -207,7 +186,6 @@ const server = serve({ fetch: app.fetch, port: env.PORT, hostname: env.HOST }, (
   );
 });
 
-attachRelay(server as Server, calls, undefined, macPhone);
 
 const shutdown = () => {
   server.close();

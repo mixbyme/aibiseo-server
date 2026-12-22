@@ -20,8 +20,6 @@
     "key:gemini": "bash scripts/save-key.sh gemini",
     "key:claude": "bash scripts/save-key.sh claude",
     "key:openai": "bash scripts/save-key.sh openai",
-    "key:twilio": "bash scripts/save-twilio.sh",
-    "phone:mac": "bash ../macbridge/build.sh && open \"../macbridge/build/AI 전화 도우미.app\"",
     "cloud:db": "bash scripts/cloud.sh db",
     "cloud:copy": "bash scripts/cloud.sh copy",
     "cloud:env": "bash scripts/cloud.sh env"
@@ -33,13 +31,11 @@
     "jose": "^6.3.1",
     "openai": "^7.79.0",
     "postgres": "^4.3.0",
-    "ws": "^8.23.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
     "@types/node": "^26.6.12",
-    "@types/ws": "^8.18.2",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"

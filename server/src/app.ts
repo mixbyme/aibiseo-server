@@ -29,15 +29,12 @@ import { ZERO_USAGE, type AssistantAction, type ChatRequest, type ModelSpec, typ
 import { systemPrompt, timeNote } from './prompt.js';
 import * as repo from './repo.js';
 import { checkQuota, planStatus, recordUsage, testMode } from './usage.js';
-import { CallError, type CallService } from './calls/service.js';
 
 export interface AppDeps {
   db: Db;
   verify: Verifier;
   router: AiRouter;
   prices: PriceBook;
-  /** AI 대리 통화. 없으면 /v1/calls 는 '설정 안 됨'으로 답한다. */
-  calls?: CallService;
   /** 사용자 본인 AI 계정 연결(OpenRouter). 없으면 연결 기능이 꺼진다. */
   connections?: AiConnections;
   openRouterCatalog?: OpenRouterCatalog;
@@ -91,14 +88,6 @@ const CHAT_MAX_BYTES = 12 * 1024 * 1024;
 
 const UuidParam = z.uuid();
 
-const CallBody = z.object({
-  to: z.string().trim().min(3).max(24),
-  targetName: z.string().trim().min(1).max(60),
-  goal: z.string().trim().min(2).max(1000),
-  callerName: z.string().trim().max(40).optional(),
-  conversationId: z.uuid().optional(),
-});
-
 /** 한국어는 대략 1~1.5자에 1토큰. 중간에 끊겨 실제 사용량을 못 받으면 넉넉히 추정한다. */
 export function estimateUsage(req: ChatRequest, output: string): Usage {
   const inputChars = req.system.length + req.messages.reduce((n, m) => n + m.content.length, 0);
@@ -115,7 +104,7 @@ function jsonError(status: 400 | 401 | 404 | 409 | 429 | 500 | 502 | 503, code: 
 }
 
 export function createApp(deps: AppDeps) {
-  const { db, verify, router, prices, calls } = deps;
+  const { db, verify, router, prices } = deps;
   const now = deps.now ?? (() => new Date());
   const log = deps.log ?? ((m, e) => console.error(m, e ?? ''));
   const apps = deps.apps ?? new AppService({ db, router, prices, log });
@@ -157,31 +146,6 @@ export function createApp(deps: AppDeps) {
   });
 
   app.get('/health', (c) => c.json({ ok: true }));
-
-  // ───── Twilio 웹훅 (로그인 토큰 대신 Twilio 서명으로 확인) ─────
-  const twilioForm = async (c: { req: { parseBody(): Promise<Record<string, unknown>>; header(n: string): string | undefined } }, path: string) => {
-    if (!calls) throw jsonError(404, 'not_found', '없음');
-    const body = await c.req.parseBody();
-    const params: Record<string, string> = {};
-    for (const [k, v] of Object.entries(body)) if (typeof v === 'string') params[k] = v;
-    if (!calls.verifyWebhook(calls.publicUrl(path), params, c.req.header('x-twilio-signature'))) {
-      throw jsonError(401, 'bad_signature', '서명이 올바르지 않습니다');
-    }
-    return params;
-  };
-  app.post('/twilio/calls/:id/status', async (c) => {
-    const id = UuidParam.safeParse(c.req.param('id'));
-    if (!id.success) throw jsonError(404, 'not_found', '없음');
-    const params = await twilioForm(c, `/twilio/calls/${id.data}/status`);
-    await calls!.onStatus(id.data, params);
-    return c.body(null, 204);
-  });
-  app.post('/twilio/calls/:id/connect-done', async (c) => {
-    const id = UuidParam.safeParse(c.req.param('id'));
-    if (!id.success) throw jsonError(404, 'not_found', '없음');
-    await twilioForm(c, `/twilio/calls/${id.data}/connect-done`);
-    return c.body('<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>', 200, { 'content-type': 'text/xml' });
-  });
 
   // ── 사용자 AI 계정 연결: OpenRouter 가 로그인 후 이 주소로 돌려보낸다(인증 없음, state 로 사용자 확인) ──
   app.get('/oauth/openrouter/callback', async (c) => {
@@ -275,7 +239,6 @@ export function createApp(deps: AppDeps) {
         monthUsedPercent: s.monthlyCostLimitUsd > 0 ? Math.min(100, Math.round((s.monthCostUsd / s.monthlyCostLimitUsd) * 100)) : 100,
         unlimited: testMode.unlimited,
       },
-      aiCall: { available: Boolean(calls?.available), todayCalls: s.todayAiCalls, dailyLimit: s.dailyAiCallLimit },
     });
   });
 
@@ -305,32 +268,6 @@ export function createApp(deps: AppDeps) {
     const ok = await db.asUser(c.get('userId'), (q) => repo.deleteConversation(q, id.data));
     if (!ok) throw jsonError(404, 'not_found', '대화를 찾을 수 없어요');
     return c.json({ deleted: true });
-  });
-
-  // ───── AI 대리 통화 ─────
-  const callErr = (e: unknown): never => {
-    if (e instanceof CallError) throw jsonError(e.status, e.code, e.message);
-    throw e;
-  };
-  app.post('/v1/calls', async (c) => {
-    const parsed = CallBody.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) throw jsonError(400, 'bad_request', '전화번호·상대·부탁할 내용을 확인해 주세요');
-    if (!calls) throw jsonError(503, 'ai_call_not_configured', 'AI 대신 전화는 아직 서버에 설정되지 않았어요.');
-    const call = await calls.start(c.get('userId'), parsed.data).catch(callErr);
-    return c.json({ call }, 201);
-  });
-  app.get('/v1/calls', async (c) => c.json({ calls: calls ? await calls.list(c.get('userId')) : [] }));
-  app.get('/v1/calls/:id', async (c) => {
-    const id = UuidParam.safeParse(c.req.param('id'));
-    const call = id.success && calls ? await calls.get(c.get('userId'), id.data) : null;
-    if (!call) throw jsonError(404, 'not_found', '통화를 찾을 수 없어요');
-    return c.json({ call });
-  });
-  app.post('/v1/calls/:id/hangup', async (c) => {
-    const id = UuidParam.safeParse(c.req.param('id'));
-    const ok = id.success && calls ? await calls.hangup(c.get('userId'), id.data) : false;
-    if (!ok) throw jsonError(404, 'not_found', '통화를 찾을 수 없어요');
-    return c.json({ ok: true });
   });
 
   app.post('/v1/chat', async (c) => {

@@ -100,10 +100,10 @@ export function buildHistory(rows: MessageRow[], maxChars = 24_000): ChatTurn[] 
 export function describeActions(actions: AssistantAction[] | null): string {
   if (!actions?.length) return '';
   return actions
+    // 지금은 없어진 카드(예전 대화의 ai_call 등)는 빈 메모가 된다
     .map((a) => {
       switch (a.kind) {
         case 'call': return `[전화 연결: ${a.contact}]`;
-        case 'ai_call': return `[AI 대신 전화 카드: ${a.contact} / ${a.goal}]`;
         case 'message': return `[문자 확인 카드: ${a.contact} / "${a.body}"]`;
         case 'event': return `[일정 확인 카드: ${a.title} ${a.start}]`;
         case 'reminder': return `[미리 알림 확인 카드: ${a.title}${a.due ? ' ' + a.due : ''}]`;

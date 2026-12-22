@@ -102,12 +102,14 @@ describe('Claude 도구 호출 반복', () => {
   });
 });
 
-describe('전화 도구: 가게 검색·AI 대신 전화', () => {
-  it('연락처에 없는 곳은 지도 검색어로, AI 대신 전화는 목적과 함께 카드로', async () => {
+describe('전화 도구', () => {
+  it('연락처에 없는 곳은 지도 검색어로 전화 카드를 만든다', async () => {
     const call = await tool('propose_call').run({ contact: '스타벅스 강남점', place_query: '강남역 스타벅스' });
     expect(call.action).toEqual({ kind: 'call', contact: '스타벅스 강남점', place: '강남역 스타벅스' });
-    const ai = await tool('propose_ai_call').run({ contact: '한식당', goal: '내일 저녁 7시 4명 예약', phone_number: '02-123-4567' });
-    expect(ai.action).toEqual({ kind: 'ai_call', contact: '한식당', goal: '내일 저녁 7시 4명 예약', phone: '02-123-4567' });
-    expect((await tool('propose_ai_call').run({ contact: '한식당' })).isError).toBe(true);
+  });
+  it('AI 대신 전화는 없앴고, 예전 대화의 카드는 오류 없이 건너뛴다', () => {
+    expect(ASSISTANT_TOOLS.some((t) => t.name === 'propose_ai_call')).toBe(false);
+    const old = [{ kind: 'ai_call', contact: '식당', goal: '예약' }, { kind: 'call', contact: '엄마' }] as never;
+    expect(describeActions(old).trim()).toBe('[전화 연결: 엄마]');
   });
 });
