@@ -37,12 +37,12 @@ const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
 const r1 = (n: number | undefined) => (n === undefined ? '?' : String(Math.round(n)));
 
 /** 예보를 AI 가 읽을 짧은 글로 */
-export function describeForecast(place: string, f: Forecast, today: string): string {
-  const lines = [`[${place} 날씨, Open-Meteo 실시간 예보]`];
+export function describeForecast(place: string, f: Forecast, today: string, source = 'Open-Meteo'): string {
+  const lines = [`[${place} 날씨, ${source} 실시간 예보]`];
   const c = f.current;
   if (c) {
     lines.push(
-      `지금: ${weatherText(c.weather_code)}, ${r1(c.temperature_2m)}°C (체감 ${r1(c.apparent_temperature)}°C), 습도 ${r1(c.relative_humidity_2m)}%, 바람 ${(((c.wind_speed_10m ?? 0) / 3.6)).toFixed(1)}m/s`,
+      `지금: ${weatherText(c.weather_code)}, ${r1(c.temperature_2m)}°C ${c.apparent_temperature === undefined ? '' : `(체감 ${r1(c.apparent_temperature)}°C)`}, 습도 ${r1(c.relative_humidity_2m)}%, 바람 ${(((c.wind_speed_10m ?? 0) / 3.6)).toFixed(1)}m/s`,
     );
   }
   const d = f.daily;
@@ -53,7 +53,7 @@ export function describeForecast(place: string, f: Forecast, today: string): str
     const rain = d!.precipitation_probability_max?.[i];
     const sum = d!.precipitation_sum?.[i];
     lines.push(
-      `${date}(${wd})${rel ? ` ${rel}` : ''}: ${weatherText(d!.weather_code?.[i])}, 최저 ${r1(d!.temperature_2m_min?.[i])}°C / 최고 ${r1(d!.temperature_2m_max?.[i])}°C, 강수확률 ${rain ?? '?'}%${sum ? `, 강수량 ${sum.toFixed(1)}mm` : ''}`,
+      `${date}(${wd})${rel ? ` ${rel}` : ''}: ${weatherText(d!.weather_code?.[i])}, 최저 ${r1(d!.temperature_2m_min?.[i])}°C / 최고 ${r1(d!.temperature_2m_max?.[i])}°C${rain === undefined ? '' : `, 강수확률 ${rain}%`}${sum ? `, 강수량 ${sum.toFixed(1)}mm` : rain === undefined ? ', 비·눈 예보 없음' : ''}`,
     );
   }
   return lines.join('\n');
@@ -71,9 +71,89 @@ export async function fetchForecast(lat: number, lon: number, days: number, fetc
   u.searchParams.set('daily', 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum');
   u.searchParams.set('timezone', 'Asia/Seoul');
   u.searchParams.set('forecast_days', String(days));
-  const res = await fetchImpl(u, { signal: AbortSignal.timeout(10_000) });
-  if (!res.ok) throw new Error(`날씨 서비스 오류 (${res.status})`);
+  const res = await fetchImpl(u, { signal: AbortSignal.timeout(4_000) });
+  if (!res.ok) throw new Error(`Open-Meteo 오류 (${res.status})`);
   return (await res.json()) as Forecast;
+}
+
+/** 노르웨이 기상청(MET Norway) 기호 → WMO 코드 */
+function metCode(symbol: string): number {
+  const s = symbol.replace(/_(day|night|polartwilight)$/, '');
+  if (s.includes('thunder')) return 95;
+  if (s.includes('sleet')) return 66;
+  if (s.includes('snow')) return s.startsWith('heavy') ? 75 : s.startsWith('light') ? 71 : 73;
+  if (s.includes('rain')) return s.startsWith('heavy') ? 65 : s.startsWith('light') ? 61 : 63;
+  return { clearsky: 0, fair: 1, partlycloudy: 2, cloudy: 3, fog: 45 }[s] ?? 3;
+}
+
+interface MetHour {
+  time: string;
+  data: {
+    instant: { details: { air_temperature?: number; relative_humidity?: number; wind_speed?: number } };
+    next_1_hours?: { summary: { symbol_code: string }; details?: { precipitation_amount?: number } };
+    next_6_hours?: { summary: { symbol_code: string }; details?: { precipitation_amount?: number } };
+  };
+}
+
+/** 예비 예보: MET Norway(무료·키 없음). 시간별 값을 한국 날짜로 묶는다. 강수확률은 주지 않는다. */
+export async function fetchMetForecast(lat: number, lon: number, days: number, fetchImpl: typeof fetch = fetch): Promise<Forecast> {
+  const u = `https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${lat.toFixed(2)}&lon=${lon.toFixed(2)}`;
+  const res = await fetchImpl(u, { headers: { 'user-agent': 'aibiseo-server/1.0' }, signal: AbortSignal.timeout(6_000) });
+  if (!res.ok) throw new Error(`MET Norway 오류 (${res.status})`);
+  const hours = ((await res.json()) as { properties?: { timeseries?: MetHour[] } }).properties?.timeseries ?? [];
+  if (!hours.length) throw new Error('MET Norway 예보가 비어 있음');
+  const byDay = new Map<string, { t: number[]; rain: number; codes: number[] }>();
+  for (const h of hours) {
+    const date = kstToday(new Date(h.time));
+    const d = byDay.get(date) ?? { t: [], rain: 0, codes: [] };
+    const t = h.data.instant.details.air_temperature;
+    if (t !== undefined) d.t.push(t);
+    const next = h.data.next_1_hours ?? h.data.next_6_hours; // 가까운 시간은 1시간, 먼 날은 6시간 간격
+    d.rain += next?.details?.precipitation_amount ?? 0;
+    if (next) d.codes.push(metCode(next.summary.symbol_code));
+    byDay.set(date, d);
+  }
+  const list = [...byDay].filter(([, d]) => d.t.length).slice(0, days);
+  const now = hours[0]!.data;
+  const first = now.next_1_hours ?? now.next_6_hours;
+  return {
+    current: {
+      temperature_2m: now.instant.details.air_temperature,
+      weather_code: first ? metCode(first.summary.symbol_code) : undefined,
+      relative_humidity_2m: now.instant.details.relative_humidity,
+      wind_speed_10m: (now.instant.details.wind_speed ?? 0) * 3.6,
+    },
+    daily: {
+      time: list.map(([date]) => date),
+      // 그날 가장 자주 나온 날씨. 비·눈이 의미 있게 오면(1mm 이상) 그 날씨를 앞세운다.
+      weather_code: list.map(([, d]) => {
+        const wet = d.codes.filter((c) => c >= 50);
+        const pool = d.rain >= 1 && wet.length ? wet : d.codes;
+        return [...pool].sort((a, b) => pool.filter((x) => x === b).length - pool.filter((x) => x === a).length)[0] ?? 3;
+      }),
+      temperature_2m_max: list.map(([, d]) => Math.max(...d.t)),
+      temperature_2m_min: list.map(([, d]) => Math.min(...d.t)),
+      precipitation_sum: list.map(([, d]) => d.rain),
+    },
+  };
+}
+
+const forecastCache = new Map<string, { until: number; value: { f: Forecast; source: string } }>();
+
+/** Open-Meteo → 안 되면 MET Norway. 같은 동네는 15분 동안 다시 묻지 않는다. */
+export async function getForecast(lat: number, lon: number, days: number, fetchImpl: typeof fetch = fetch): Promise<{ f: Forecast; source: string }> {
+  const key = `${lat.toFixed(2)},${lon.toFixed(2)},${days}`;
+  const cached = fetchImpl === fetch ? forecastCache.get(key) : undefined;
+  if (cached && cached.until > Date.now()) return cached.value;
+  const value = await fetchForecast(lat, lon, days, fetchImpl)
+    .then((f) => ({ f, source: 'Open-Meteo' }))
+    .catch(async (e) => {
+      console.warn('날씨: 예비 서비스로 바꿈 —', e instanceof Error ? e.message : '');
+      return { f: await fetchMetForecast(lat, lon, days, fetchImpl), source: '노르웨이 기상청(MET Norway)' };
+    });
+  if (forecastCache.size > 500) forecastCache.clear();
+  if (fetchImpl === fetch) forecastCache.set(key, { until: Date.now() + 15 * 60_000, value });
+  return value;
 }
 
 /** 이름으로 좌표 찾기(AI 가 좌표를 못 줬을 때만). 산·고개보다 도시를 먼저 고른다. */
@@ -128,10 +208,11 @@ export function weatherTool(loc: UserLocation | undefined, now: () => Date = () 
         }
       }
       try {
-        const f = await fetchForecast(target.lat, target.lon, Math.max(p.data.days ?? 3, 3), fetchImpl);
+        const { f, source } = await getForecast(target.lat, target.lon, Math.max(p.data.days ?? 3, 3), fetchImpl);
         const note = !place && !loc ? '\n(사용자 위치를 몰라 서울 기준이다. 답할 때 "서울 기준"이라고 밝힌다.)' : '';
-        return { result: describeForecast(target.name, f, kstToday(now())) + note };
-      } catch {
+        return { result: describeForecast(target.name, f, kstToday(now()), source) + note };
+      } catch (e) {
+        console.warn('날씨 조회 실패 —', e instanceof Error ? e.message : '');
         return { result: '날씨 서비스에 연결하지 못했다. 잠시 후 다시 물어봐 달라고 말한다.', isError: true };
       }
     },

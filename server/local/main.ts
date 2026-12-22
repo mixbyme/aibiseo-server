@@ -57,6 +57,8 @@ const env = z
     OPENAI_MODEL: optionalString,
     GEMINI_API_KEY: optionalString,
     GOOGLE_IOS_CLIENT_ID: z.preprocess((v) => (v === '' ? undefined : v), z.string().regex(/^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/, 'GOOGLE_IOS_CLIENT_ID 형식: 숫자-영문.apps.googleusercontent.com').optional()),
+    /** Android 앱의 구글 로그인용 '웹 애플리케이션' 클라이언트 ID (비밀 아님) */
+    GOOGLE_WEB_CLIENT_ID: z.preprocess((v) => (v === '' ? undefined : v), z.string().regex(/^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/, 'GOOGLE_WEB_CLIENT_ID 형식: 숫자-영문.apps.googleusercontent.com').optional()),
     GEMINI_MODEL: optionalString,
     GEMINI_INPUT_USD_PER_MTOK: optionalNumber,
     GEMINI_OUTPUT_USD_PER_MTOK: optionalNumber,
@@ -118,7 +120,7 @@ app.use('*', async (c, next) => {
 });
 app.route(
   '/auth/v1',
-  localAuth({ pg, issuer, jwtSecret, publishableKey: env.LOCAL_PUBLISHABLE_KEY, clientIp, googleClientIds: env.GOOGLE_IOS_CLIENT_ID ? [env.GOOGLE_IOS_CLIENT_ID] : [], kakao: kakaoLogin, appleClientIds: appleIds, sendSms }),
+  localAuth({ pg, issuer, jwtSecret, publishableKey: env.LOCAL_PUBLISHABLE_KEY, clientIp, googleClientIds: [env.GOOGLE_IOS_CLIENT_ID, env.GOOGLE_WEB_CLIENT_ID].filter((x): x is string => Boolean(x)), kakao: kakaoLogin, appleClientIds: appleIds, sendSms }),
 );
 // 앱 자체 업데이트(무료 SideStore 방식): GitHub 저장소에서 Claude Code 가 고치고 IPA 를 만들면, SideStore 가 이 서버의 소스 주소로 받아 간다.
 const updateKeyPath = join(env.LOCAL_DATA_DIR, 'sidestore-key');
@@ -171,7 +173,7 @@ app.route(
     calls,
     connections,
     google,
-    authConfig: { googleIosClientId: env.GOOGLE_IOS_CLIENT_ID, kakao: Boolean(kakaoLogin), apple: appleIds.length > 0, phone: Boolean(sendSms) },
+    authConfig: { googleIosClientId: env.GOOGLE_IOS_CLIENT_ID, googleWebClientId: env.GOOGLE_WEB_CLIENT_ID, kakao: Boolean(kakaoLogin), apple: appleIds.length > 0, phone: Boolean(sendSms) },
     publicBaseUrl: process.env.PUBLIC_BASE_URL || undefined,
     kakaoRestKey: process.env.KAKAO_REST_API_KEY || undefined,
   }),

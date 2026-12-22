@@ -1,3 +1,4 @@
+import { jsonType } from '../local/postgres-db.js';
 import { describe, expect, it } from 'vitest';
 import { DOCUMENT_TOOL, describeForecast, generateImage, imageTool, weatherTool } from '../src/ai/extras.js';
 
@@ -64,5 +65,29 @@ describe('문서·그림', () => {
     const r = await imageTool(never, [0, 0]).run({ prompt: 'green robot', title: '로봇' });
     expect(r.isError).toBe(true);
     expect(r.action).toBeUndefined();
+  });
+});
+
+describe('예비 날씨(MET Norway)', () => {
+  it('Open-Meteo 가 거절하면 MET Norway 시간별 예보를 한국 날짜로 묶어 쓰고, 없는 강수확률은 지어내지 않는다', async () => {
+    const hour = (time: string, t: number, symbol: string, rain: number) => ({ time, data: { instant: { details: { air_temperature: t, relative_humidity: 50, wind_speed: 2 } }, next_1_hours: { summary: { symbol_code: symbol }, details: { precipitation_amount: rain } } } });
+    const f = (async (u: string | URL) =>
+      String(u).includes('open-meteo')
+        ? new Response('limit', { status: 429 })
+        : Response.json({ properties: { timeseries: [hour('2026-12-22T14:00:00Z', 3, 'cloudy', 0), hour('2026-12-22T15:00:00Z', -2, 'lightrain', 0.6), hour('2026-12-23T03:00:00Z', 6, 'rain', 1.2)] } })) as typeof fetch;
+    const r = await weatherTool(undefined, () => new Date('2026-12-22T14:10:00Z'), f).run({});
+    expect(r.isError).toBeUndefined();
+    expect(r.result).toContain('MET Norway');
+    expect(r.result).toContain('2026-12-23(수) 내일');
+    expect(r.result).toContain('최저 -2°C / 최고 6°C');
+    expect(r.result).toContain('1.8mm');
+    expect(r.result).not.toContain('강수확률');
+  });
+});
+
+describe('클라우드 DB 의 JSON', () => {
+  it('이미 JSON 글자인 값은 다시 감싸지 않는다(카드가 저장되지 않던 문제)', () => {
+    expect(jsonType.serialize('[{"a":1}]')).toBe('[{"a":1}]');
+    expect(jsonType.serialize([{ a: 1 }])).toBe('[{"a":1}]');
   });
 });

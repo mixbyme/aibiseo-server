@@ -44,7 +44,7 @@ export interface AppDeps {
   /** 공개 https 주소(사용자의 Claude 앱 커넥터 안내용). 없으면 요청 주소로 추정. */
   publicBaseUrl?: string;
   /** 앱이 로그인 화면을 그릴 때 필요한 공개 설정(비밀 아님). */
-  authConfig?: { googleIosClientId?: string; kakao?: boolean; apple?: boolean; phone?: boolean };
+  authConfig?: { googleWebClientId?: string; googleIosClientId?: string; kakao?: boolean; apple?: boolean; phone?: boolean };
   /** "내 기능"(말하면 AI 가 만드는 미니 앱). 없으면 기본으로 만든다. */
   apps?: AppService;
   /** 앱 자체 업데이트(GitHub + SideStore). 없으면 꺼짐. */
@@ -209,7 +209,7 @@ export function createApp(deps: AppDeps) {
   // 로그인 화면용 공개 설정: 구글 iOS 클라이언트 ID 는 앱에 들어가는 공개 값이다(비밀 키 아님).
   app.get('/config/auth', (c) =>
     c.json({ google: deps.authConfig?.googleIosClientId ? { iosClientId: deps.authConfig.googleIosClientId } : null,
-      ...(deps.authConfig?.kakao ? { kakao: true } : {}), ...(deps.authConfig?.apple ? { apple: true } : {}), ...(deps.authConfig?.phone ? { phone: true } : {}) }),
+      ...(deps.authConfig?.googleWebClientId ? { googleWebClientId: deps.authConfig.googleWebClientId } : {}), ...(deps.authConfig?.kakao ? { kakao: true } : {}), ...(deps.authConfig?.apple ? { apple: true } : {}), ...(deps.authConfig?.phone ? { phone: true } : {}) }),
   );
 
   app.use('/v1/*', async (c, next) => {

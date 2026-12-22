@@ -26,12 +26,23 @@ export function migrationSteps() {
 }
 
 /**
+ * 우리 코드는 jsonb 값을 이미 JSON 글자로 만들어 보낸다. postgres.js 기본값은 그 글자를 한 번 더 JSON 으로 감싸서
+ * 배열이 글자로 저장되거나 검사에 걸린다(PGlite 와 다름) → 글자는 그대로 보낸다.
+ */
+export const jsonType = {
+  to: 114,
+  from: [114, 3802],
+  serialize: (x: unknown) => (typeof x === 'string' ? x : JSON.stringify(x)),
+  parse: (x: string) => JSON.parse(x) as unknown,
+};
+
+/**
  * 클라우드(일반 PostgreSQL, 예: Neon)에서 로컬 서버와 같은 구조로 쓴다.
  * - 처음 켤 때 마이그레이션을 적용한다(로컬 PGlite 와 같은 파일).
  * - 접속 계정이 BYPASSRLS 역할을 만들 수 없는 곳이면, 서비스 작업은 테이블 주인(접속 계정)으로 실행한다(주인은 RLS 를 거치지 않음).
  */
 export async function openPostgresDb(url: string, opts: { max?: number } = {}) {
-  const sql = postgres(url, { max: opts.max ?? 5, prepare: false, idle_timeout: 30, onnotice: () => {} });
+  const sql = postgres(url, { max: opts.max ?? 5, prepare: false, idle_timeout: 300, onnotice: () => {}, types: { json: jsonType } });
 
   await sql.unsafe('create table if not exists public._migrations (name text primary key, applied_at timestamptz not null default now())');
   const done = new Set((await sql.unsafe<{ name: string }[]>('select name from public._migrations')).map((r) => r.name));

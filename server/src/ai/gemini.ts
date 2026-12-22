@@ -133,7 +133,7 @@ export class GeminiProvider implements Provider {
     private readonly retryDelays: number[] = [1200, 3500],
     /** 응답 머리를 기다리는 최대 시간(ms). 다른 모델이 남아 있을 때의 값이다. */
     private readonly headerTimeoutMs = 6_000,
-    /** 더 넘어갈 모델이 없을 때는 이만큼 기다린다(ms) */
+    /** 더 넘어갈 모델이 없어 같은 모델에 다시 보낼 때는 이만큼 기다린다(ms) */
     private readonly lastModelTimeoutMs = 20_000,
   ) {}
 
@@ -201,12 +201,13 @@ export class GeminiProvider implements Provider {
         if (step === 0) spec = { ...spec, model: models[mi]! };
         const hasNext = mi < tryCount - 1;
         for (let attempt = 0; attempt <= this.retryDelays.length; attempt++) {
-          if (attempt > 0) await sleep(this.retryDelays[attempt - 1]!, signal);
+          // 멈춘 듯 늦은 것이면 바로, 붐비는 것이면 잠깐 쉬었다가 다시 보낸다.
+          if (attempt > 0 && lastError?.status !== 504) await sleep(this.retryDelays[attempt - 1]!, signal);
           // 응답 머리가 너무 늦으면(무료 모델이 멈춘 듯 붐빌 때) 기다리지 않고 다음 모델로.
           const ac = new AbortController();
           const onAbort = () => ac.abort(signal.reason);
           signal.addEventListener('abort', onAbort, { once: true });
-          const timer = setTimeout(() => ac.abort(new GeminiError('응답이 너무 늦어요', 504)), hasNext ? this.headerTimeoutMs : Math.max(this.headerTimeoutMs, this.lastModelTimeoutMs));
+          const timer = setTimeout(() => ac.abort(new GeminiError('응답이 너무 늦어요', 504)), attempt === 0 ? (req.fast && hasNext ? this.headerTimeoutMs / 2 : this.headerTimeoutMs) : Math.max(this.headerTimeoutMs, this.lastModelTimeoutMs));
           let r: Response;
           try {
             r = await this.fetchImpl(`${BASE}/models/${encodeURIComponent(spec.model)}:streamGenerateContent?alt=sse`, {
