@@ -143,6 +143,7 @@ export function phoneRoutes(app: Hono<Env>, deps: PhoneDeps) {
     const req = {
       system: plannerPrompt(body.data.platform, now()),
       messages: [{ role: 'user' as const, content: body.data.text }],
+      fast: true,
     };
     try {
       for await (const { event, spec } of router.prefer('auto', { maxTokens: 1500 }).stream('light', req, new AbortController().signal)) {

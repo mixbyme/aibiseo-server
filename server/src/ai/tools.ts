@@ -18,7 +18,9 @@ export type AssistantAction =
   | { kind: 'gmail_archive'; title: string; ids: string[] }
   | { kind: 'gcal_event'; title: string; start: string; end?: string; location?: string }
   | { kind: 'open_service'; service: LinkService; title: string; query?: string; steps?: string[] }
-  | { kind: 'phone_task'; command: string; title: string };
+  | { kind: 'phone_task'; command: string; title: string }
+  | { kind: 'document'; title: string; content: string }
+  | { kind: 'image'; title: string; prompt: string; url: string };
 
 /** 외부 연결 API 가 없어 "앱·웹 화면 바로 열기"로 연결하는 서비스 */
 export const LINK_SERVICES = {
@@ -194,6 +196,7 @@ export const PHONE_TASK_TOOL: ToolDef = {
     return {
       result: '폰 조작 카드를 보여 줬다. 앱이 단계별로 나눠 보여 주고, 보내기·공유는 사용자가 승인해야 실행된다. 아직 실행하지 않았으니 "카드에서 단계를 확인해 주세요" 정도로 짧게 말한다.',
       action: { kind: 'phone_task', command: p.data.command, title: p.data.title },
+      reply: '네, 바로 할게요.',
     };
   },
 };

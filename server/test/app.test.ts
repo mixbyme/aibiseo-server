@@ -101,6 +101,29 @@ describe('API', () => {
     expect((await (await call('GET', '/v1/me', a)).json()).usage.unlimited).toBe(false);
   });
 
+  it('사진은 이번 답변에만 넘기고, 저장되는 글에는 붙였다는 표시만 남긴다', async () => {
+    const photo = Buffer.from('fake-jpeg').toString('base64');
+    const { events } = await chat(a, { message: '이 사진 뭐야?', attachments: [{ mime: 'image/jpeg', name: 'a.jpg', data: photo }] });
+    expect(events.at(-1)!.event).toBe('done');
+    const req = fake.requests.at(-1)!.req;
+    expect(req.attachments).toEqual([{ mime: 'image/jpeg', name: 'a.jpg', data: photo }]);
+    expect(fake.requests.at(-1)!.tools).toEqual(expect.arrayContaining(['get_weather', 'make_document', 'make_image']));
+    const conv = events[0]!.data.conversationId as string;
+    const msgs = await (await call('GET', `/v1/conversations/${conv}/messages`, a)).json();
+    const user = msgs.messages.find((m: { role: string }) => m.role === 'user');
+    expect(user.content).toBe('이 사진 뭐야?\n📎 사진 1장');
+    expect(JSON.stringify(msgs)).not.toContain(photo);
+    // 허용하지 않는 형식은 거절
+    const bad = await call('POST', '/v1/chat', a, { message: 'x', attachments: [{ mime: 'video/mp4', name: 'v.mp4', data: photo }] });
+    expect(bad.status).toBe(400);
+  });
+
+  it('사진을 붙인 대화는 64KB 보다 커도 받는다', async () => {
+    const big = Buffer.alloc(300_000, 1).toString('base64');
+    const { res } = await chat(a, { message: '봐 줘', attachments: [{ mime: 'image/png', name: 'b.png', data: big }] });
+    expect(res.status).toBe(200);
+  });
+
   it('쿠팡을 연결한 사용자에게만 장보기 도구를 준다', async () => {
     await chat(a, { message: '생수 사 줘' });
     expect(fake.requests.at(-1)!.tools).not.toContain('propose_purchase');

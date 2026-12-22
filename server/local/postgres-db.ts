@@ -21,6 +21,7 @@ export function migrationSteps() {
       .filter((f) => f.endsWith('.sql'))
       .sort()
       .map((f) => ({ name: f, sql: readFileSync(join(migrationsDir, f), 'utf8') })),
+    { name: '0000c_local_auth_providers', sql: readFileSync(join(serverRoot, 'local', 'auth-providers.sql'), 'utf8') },
   ];
 }
 

@@ -32,7 +32,8 @@ vals = {
     'GITHUB_TOKEN': gh,
     'LOCAL_DATA_DIR': '/tmp/aibiseo',
 }
-for k in ['GEMINI_API_KEY', 'OPENAI_API_KEY', 'OPENAI_MODEL', 'GOOGLE_IOS_CLIENT_ID', 'UNLIMITED_TESTING', 'APP_UPDATE_ENABLED', 'APP_UPDATE_OWNERS', 'KAKAO_REST_API_KEY']:
+for k in ['GEMINI_API_KEY', 'OPENAI_API_KEY', 'OPENAI_MODEL', 'GOOGLE_IOS_CLIENT_ID', 'UNLIMITED_TESTING', 'APP_UPDATE_ENABLED', 'APP_UPDATE_OWNERS', 'KAKAO_REST_API_KEY',
+          'KAKAO_LOGIN', 'KAKAO_CLIENT_SECRET', 'APPLE_CLIENT_IDS', 'SMS_LOGIN', 'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_SMS_FROM']:
     if env.get(k): vals[k] = env[k]
 if len(sys.argv) > 1 and sys.argv[1].startswith('https://'): vals['PUBLIC_BASE_URL'] = sys.argv[1].rstrip('/')
 vals = {k: v for k, v in vals.items() if v}
@@ -47,8 +48,7 @@ if existing:
 else:
     res = api('POST', '/services', {
         'type': 'web_service', 'name': 'aibiseo', 'ownerId': owner,
-        'repo': 'https://github.com/mixbyme/aibiseo', 'branch': 'main', 'autoDeploy': 'yes',
-        'buildFilter': {'paths': ['server/**', 'supabase/**'], 'ignoredPaths': []},
+        'repo': 'https://github.com/mixbyme/aibiseo-server', 'branch': 'main', 'autoDeploy': 'no',
         'envVars': [{'key': k, 'value': v} for k, v in vals.items()],
         'serviceDetails': {'runtime': 'docker', 'plan': 'free', 'region': 'singapore', 'healthCheckPath': '/health',
                            'envSpecificDetails': {'dockerfilePath': './server/Dockerfile.cloud', 'dockerContext': '.'}},

@@ -17,9 +17,19 @@ export interface ChatTurn {
   content: string;
 }
 
+/** 이번 사용자 메시지에 붙인 사진·파일(저장하지 않고 이번 답변에만 쓴다) */
+export interface Attachment {
+  mime: string;
+  name: string;
+  /** base64 */
+  data: string;
+}
+
 export interface ChatRequest {
   system: string;
   messages: ChatTurn[];
+  /** 마지막 사용자 메시지에 붙은 사진·파일 */
+  attachments?: Attachment[];
   /** 짧은 판단(분류·인사 답 등): 빠른 모델·짧은 생각을 먼저 쓴다. */
   fast?: boolean;
 }
@@ -29,7 +39,8 @@ export interface ToolDef {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
-  run(input: unknown): Promise<{ result: string; action?: AssistantAction; isError?: boolean }>;
+  /** reply: 카드만 띄우면 끝나는 도구가 주는 마무리 말. 있으면 AI 를 한 번 더 부르지 않고 이 말로 끝낸다(응답이 빨라진다). */
+  run(input: unknown): Promise<{ result: string; action?: AssistantAction; isError?: boolean; reply?: string }>;
 }
 
 /** 입력 토큰은 캐시를 뺀 순수 입력만 센다(공급자마다 기준이 달라 여기서 맞춘다). */

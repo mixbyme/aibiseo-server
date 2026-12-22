@@ -15,9 +15,11 @@ import { AuthError, type Verifier } from './auth.js';
 import type { Db } from './db.js';
 import { AiRouter, clampTier, estimateTier } from './ai/router.js';
 import type { PriceBook } from './ai/pricing.js';
+import { DOCUMENT_TOOL, imageTool, weatherTool } from './ai/extras.js';
 import { ASSISTANT_TOOLS, LINK_SERVICE_IDS, openServiceTool, PHONE_TASK_TOOL, SHOP_TOOL, type LinkService } from './ai/tools.js';
 import type { GoogleLinks } from './google/service.js';
 import { calendarTools, gmailTools, googleRoutes } from './google/routes.js';
+import { mailDigestRoutes } from './google/digest.js';
 import { AppService } from './apps/service.js';
 import { appBuilderTool, appRoutes } from './apps/routes.js';
 import type { AppUpdates } from './updates/service.js';
@@ -42,7 +44,7 @@ export interface AppDeps {
   /** 공개 https 주소(사용자의 Claude 앱 커넥터 안내용). 없으면 요청 주소로 추정. */
   publicBaseUrl?: string;
   /** 앱이 로그인 화면을 그릴 때 필요한 공개 설정(비밀 아님). */
-  authConfig?: { googleIosClientId?: string };
+  authConfig?: { googleIosClientId?: string; kakao?: boolean; apple?: boolean; phone?: boolean };
   /** "내 기능"(말하면 AI 가 만드는 미니 앱). 없으면 기본으로 만든다. */
   apps?: AppService;
   /** 앱 자체 업데이트(GitHub + SideStore). 없으면 꺼짐. */
@@ -69,7 +71,23 @@ const ChatBody = z.object({
   assistantName: z.string().max(20).optional(),
   persona: z.string().max(500).optional(),
   services: z.array(z.enum(['coupang', 'gmail', 'gcal', ...LINK_SERVICE_IDS])).max(20).optional(),
+  /** 날씨용 대략 위치(앱이 소수 둘째 자리까지만 보낸다). 저장하지 않는다. */
+  location: z.object({ lat: z.number().min(-90).max(90), lon: z.number().min(-180).max(180), name: z.string().trim().max(40).optional() }).optional(),
+  /** 사진·파일(이번 답변에만 쓰고 저장하지 않는다) */
+  attachments: z
+    .array(
+      z.object({
+        mime: z.enum(['image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'text/plain']),
+        name: z.string().trim().max(120),
+        data: z.string().max(7_000_000).regex(/^[A-Za-z0-9+/=]+$/),
+      }),
+    )
+    .max(4)
+    .optional(),
 });
+
+/** 사진을 붙이면 요청이 커진다. 대화(/v1/chat)만 크게 받고 나머지는 작게 막는다. */
+const CHAT_MAX_BYTES = 12 * 1024 * 1024;
 
 const UuidParam = z.uuid();
 
@@ -128,7 +146,9 @@ export function createApp(deps: AppDeps) {
   mcpPublicRoutes(app, mcp);
   if (deps.updates) updatePublicRoutes(app, deps.updates, deps.publicBaseUrl);
   app.use(secureHeaders());
-  app.use(bodyLimit({ maxSize: 64 * 1024, onError: () => { throw jsonError(400, 'too_large', '요청이 너무 큽니다'); } }));
+  const smallLimit = bodyLimit({ maxSize: 64 * 1024, onError: () => { throw jsonError(400, 'too_large', '요청이 너무 큽니다'); } });
+  const chatLimit = bodyLimit({ maxSize: CHAT_MAX_BYTES, onError: () => { throw jsonError(400, 'too_large', '사진·파일이 너무 커요 (모두 합쳐 8MB까지)'); } });
+  app.use((c, next) => (c.req.path === '/v1/chat' && c.req.method === 'POST' ? chatLimit(c, next) : smallLimit(c, next)));
 
   app.onError((err, c) => {
     if (err instanceof HTTPException) return err.getResponse();
@@ -188,7 +208,8 @@ export function createApp(deps: AppDeps) {
 
   // 로그인 화면용 공개 설정: 구글 iOS 클라이언트 ID 는 앱에 들어가는 공개 값이다(비밀 키 아님).
   app.get('/config/auth', (c) =>
-    c.json({ google: deps.authConfig?.googleIosClientId ? { iosClientId: deps.authConfig.googleIosClientId } : null }),
+    c.json({ google: deps.authConfig?.googleIosClientId ? { iosClientId: deps.authConfig.googleIosClientId } : null,
+      ...(deps.authConfig?.kakao ? { kakao: true } : {}), ...(deps.authConfig?.apple ? { apple: true } : {}), ...(deps.authConfig?.phone ? { phone: true } : {}) }),
   );
 
   app.use('/v1/*', async (c, next) => {
@@ -208,6 +229,7 @@ export function createApp(deps: AppDeps) {
   teamRoutes(app, team);
   appRoutes(app, apps);
   if (deps.google) googleRoutes(app, deps.google);
+  if (deps.google) mailDigestRoutes(app, deps.google, { db, prices, routerFor, now, log });
   if (deps.updates) updateRoutes(app, deps.updates, deps.updateSourcePath ?? '', deps.publicBaseUrl);
   if (deps.updates) teamUpdateRoutes(app, deps.updates, team.store);
   phoneRoutes(app, { db, prices, routerFor, kakaoRestKey: deps.kakaoRestKey, now, log });
@@ -316,13 +338,28 @@ export function createApp(deps: AppDeps) {
     const parsed = ChatBody.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw jsonError(400, 'bad_request', '메시지를 확인해 주세요 (1~4000자)');
     const body = parsed.data;
+    const files = body.attachments ?? [];
+    if (files.reduce((n, f) => n + f.data.length, 0) > 11_000_000) throw jsonError(400, 'too_large', '사진·파일이 너무 커요 (모두 합쳐 8MB까지)');
+    // 저장되는 글에는 무엇을 붙였는지만 남긴다(사진·파일 자체는 저장하지 않는다)
+    const photoCount = files.filter((f) => f.mime.startsWith('image/')).length;
+    const fileNames = files.filter((f) => !f.mime.startsWith('image/')).map((f) => f.name);
+    const attachNote = [photoCount ? `사진 ${photoCount}장` : '', ...fileNames].filter(Boolean).join(', ');
+    const storedMessage = attachNote ? `${body.message}\n📎 ${attachNote}` : body.message;
 
     if (activeStreams.has(userId)) throw jsonError(409, 'busy', '이전 답변이 끝난 뒤에 다시 보내 주세요');
 
     // 본인 AI 계정(OpenRouter)을 연결했으면 그 키로 답한다 → 요금은 본인 크레딧, 운영자 일일 한도는 쓰지 않는다.
-    const { router: chatRouter, ownKey } = await routerFor(userId);
-
-    const status = await planStatus(db, userId);
+    // 서로 기다릴 필요 없는 조회는 한꺼번에 해서 첫 글자가 빨리 나오게 한다.
+    const services = body.services ?? [];
+    const wantsGoogle = services.includes('gmail') || services.includes('gcal');
+    const [{ router: chatRouter, ownKey }, status, myAppsAll, canUpdate, g] = await Promise.all([
+      routerFor(userId),
+      planStatus(db, userId),
+      apps.list(userId).catch(() => []),
+      deps.updates?.available ? deps.updates.isOwner(userId).catch(() => false) : Promise.resolve(false),
+      wantsGoogle && deps.google?.available ? deps.google.status(userId).catch(() => null) : Promise.resolve(null),
+    ]);
+    const myApps = myAppsAll.slice(0, 30).map((a) => ({ id: a.id, name: a.name }));
     if (!ownKey) {
       const quota = checkQuota(status);
       if (!quota.ok) throw jsonError(429, quota.code, quota.message);
@@ -338,21 +375,20 @@ export function createApp(deps: AppDeps) {
       } else {
         id = await repo.createConversation(q, body.message.slice(0, 40));
       }
-      await repo.addMessage(q, id, 'user', body.message);
+      await repo.addMessage(q, id, 'user', storedMessage);
       await repo.touchConversation(q, id);
       return { id, rows: await repo.listMessages(q, id, 60) };
     });
     if (!conv) throw jsonError(404, 'not_found', '대화를 찾을 수 없어요');
 
-    const myApps = (await apps.list(userId).catch(() => [])).slice(0, 30).map((a) => ({ id: a.id, name: a.name }));
-    const canUpdate = Boolean(deps.updates?.available) && (await deps.updates!.isOwner(userId).catch(() => false));
-    const services = body.services ?? [];
     const linkServices = LINK_SERVICE_IDS.filter((s) => services.includes(s));
-    const g = deps.google?.available ? await deps.google.status(userId).catch(() => null) : null;
     const gmailOn = Boolean(g?.gmail && services.includes('gmail'));
     const gcalOn = Boolean(g?.calendar && services.includes('gcal'));
     const tools = [
       PHONE_TASK_TOOL,
+      weatherTool(body.location, now),
+      DOCUMENT_TOOL,
+      imageTool(),
       ...ASSISTANT_TOOLS,
       appBuilderTool(apps, userId),
       ...(canUpdate ? [APP_UPDATE_TOOL] : []),
@@ -367,6 +403,9 @@ export function createApp(deps: AppDeps) {
     const req: ChatRequest = {
       system: systemPrompt({ now: now(), assistantName: body.assistantName, persona: body.persona, services: [...services.filter((s) => s !== 'gmail' && s !== 'gcal'), ...(gmailOn ? ['gmail'] : []), ...(gcalOn ? ['gcal'] : [])], apps: myApps, canUpdateApp: canUpdate }),
       messages: history,
+      ...(files.length ? { attachments: files } : {}),
+      // 보통 질문은 1초 안팎으로 답하는 빠른 모델 먼저. 긴 분석·사진·파일은 큰 모델 먼저.
+      fast: tier !== 'heavy' && files.length === 0,
     };
 
     activeStreams.add(userId);
@@ -456,7 +495,7 @@ export function createApp(deps: AppDeps) {
           });
         }
       } catch (err) {
-        log('답변 저장/사용량 기록 실패', err);
+        log(`답변 저장/사용량 기록 실패 (model=${model}, actions=${actions.map((a) => a.kind).join(',')})`, err);
         await send('error', { code: 'save_error', message: '답변을 저장하지 못했어요.' });
       } finally {
         activeStreams.delete(userId);

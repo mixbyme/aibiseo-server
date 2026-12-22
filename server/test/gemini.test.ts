@@ -141,6 +141,35 @@ describe('Gemini 가 붐빌 때(503)', () => {
     expect(tried).toEqual(['gemini-3.6-flash']);
   });
 
+  it('붐비는(503) 모델은 다음 질문에서 잠시 건너뛴다', async () => {
+    const tried: string[] = [];
+    const f = (async (url: string | URL) => {
+      const u = String(url);
+      if (u.includes('/models?')) return modelList(['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+      const model = /models\/([^:]+):/.exec(u)![1]!;
+      tried.push(model);
+      if (model === 'gemini-3.8-flash') return Response.json({ error: { code: 503, message: 'high demand' } }, { status: 503 });
+      return sse({ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] });
+    }) as typeof fetch;
+    const p = new GeminiProvider('k', f, [5000]);
+    const spec = { provider: 'gemini' as const, model: GEMINI_AUTO, maxTokens: 100 };
+    await all(p.stream(spec, req, new AbortController().signal));
+    await all(p.stream(spec, req, new AbortController().signal));
+    expect(tried).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']);
+  });
+
+  it('카드만 띄우면 끝나는 도구(reply)는 AI 를 다시 부르지 않고 마무리한다', async () => {
+    let asked = 0;
+    const f = (async () => {
+      asked++;
+      return sse({ candidates: [{ content: { parts: [{ functionCall: { name: 'phone_task', args: {} } }] }, finishReason: 'STOP' }] });
+    }) as unknown as typeof fetch;
+    const tool = { name: 'phone_task', description: '', inputSchema: { type: 'object' }, run: async () => ({ result: 'r', reply: '네, 바로 할게요.', action: { kind: 'phone_task' as const, command: 'c', title: 't' } }) };
+    const events = await all(new GeminiProvider('k', f, []).stream({ provider: 'gemini', model: 'gemini-x-flash', maxTokens: 100 }, req, new AbortController().signal, [tool]));
+    expect(asked).toBe(1);
+    expect(events.map((e) => e.type)).toEqual(['action', 'text', 'done']);
+  });
+
   it('짧은 판단(fast)은 Flash Lite 를 먼저 쓴다', async () => {
     const tried: string[] = [];
     const f = (async (url: string | URL) => {

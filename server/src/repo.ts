@@ -114,6 +114,8 @@ export function describeActions(actions: AssistantAction[] | null): string {
         case 'gcal_event': return `[구글 캘린더 일정 카드: ${a.title} ${a.start}]`;
         case 'open_service': return `[${a.service} 바로 열기 카드: ${a.title}]`;
         case 'phone_task': return `[폰 조작 카드: ${a.command}]`;
+        case 'document': return `[PDF 문서 카드: ${a.title}]`;
+        case 'image': return `[그림 카드: ${a.title}]`;
         case 'app': return `[${a.edit ? '기능 고치기' : '기능 만들기'} 카드: ${a.name}]`;
       }
     })

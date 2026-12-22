@@ -15,6 +15,7 @@ interface GeminiPart {
   thoughtSignature?: string;
   functionCall?: { name: string; args?: Record<string, unknown> };
   functionResponse?: { name: string; response: Record<string, unknown> };
+  inlineData?: { mimeType: string; data: string };
 }
 interface GeminiContent {
   role: 'user' | 'model';
@@ -70,6 +71,8 @@ const RETRYABLE = new Set([429, 500, 503]);
 /** 하루·분당 무료 사용량을 다 쓴 429: 기다려도 안 풀리므로 바로 다음 모델로 넘어가고 한동안 건너뛴다. */
 const isQuota = (status: number, message: string) => status === 429 && /quota|exceeded/i.test(message);
 const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+/** 붐비는(503·무응답) 모델은 거절하는 데만 5~11초가 걸린다. 잠시 건너뛰어 다음 질문이 또 기다리지 않게 한다. */
+const BUSY_COOLDOWN_MS = 3 * 60 * 1000;
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     const t = setTimeout(resolve, ms);
@@ -128,8 +131,10 @@ export class GeminiProvider implements Provider {
     private readonly fetchImpl: typeof fetch = fetch,
     /** 다시 시도 전 기다리는 시간(ms). 테스트에서 0 으로 줄인다. */
     private readonly retryDelays: number[] = [1200, 3500],
-    /** 응답 머리를 기다리는 최대 시간(ms). 짧은 판단은 절반. */
-    private readonly headerTimeoutMs = 15_000,
+    /** 응답 머리를 기다리는 최대 시간(ms). 다른 모델이 남아 있을 때의 값이다. */
+    private readonly headerTimeoutMs = 6_000,
+    /** 더 넘어갈 모델이 없을 때는 이만큼 기다린다(ms) */
+    private readonly lastModelTimeoutMs = 20_000,
   ) {}
 
   /** 이번 요청에서 차례로 시도할 모델들. 자동이면 붐빌 때 넘어갈 다음 Flash 들도 함께. */
@@ -168,6 +173,11 @@ export class GeminiProvider implements Provider {
     let models = await this.modelsFor(spec.model, req.fast);
     spec = { ...spec, model: models[0]! };
     const contents: GeminiContent[] = req.messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+    // 사진·파일은 마지막 사용자 메시지에 붙인다(이번 답변에만 쓰고 저장하지 않는다).
+    const lastUser = [...contents].reverse().find((c) => c.role === 'user');
+    if (lastUser && req.attachments?.length) {
+      lastUser.parts = [...req.attachments.map((a) => ({ inlineData: { mimeType: a.mime, data: a.data } })), ...lastUser.parts];
+    }
     let usage: Usage = ZERO_USAGE;
     let model = spec.model;
     let wroteText = false;
@@ -196,7 +206,7 @@ export class GeminiProvider implements Provider {
           const ac = new AbortController();
           const onAbort = () => ac.abort(signal.reason);
           signal.addEventListener('abort', onAbort, { once: true });
-          const timer = setTimeout(() => ac.abort(new GeminiError('응답이 너무 늦어요', 504)), req.fast ? this.headerTimeoutMs / 2 : this.headerTimeoutMs);
+          const timer = setTimeout(() => ac.abort(new GeminiError('응답이 너무 늦어요', 504)), hasNext ? this.headerTimeoutMs : Math.max(this.headerTimeoutMs, this.lastModelTimeoutMs));
           let r: Response;
           try {
             r = await this.fetchImpl(`${BASE}/models/${encodeURIComponent(spec.model)}:streamGenerateContent?alt=sse`, {
@@ -210,7 +220,10 @@ export class GeminiProvider implements Provider {
             signal.removeEventListener('abort', onAbort);
             if (signal.aborted) throw e;
             lastError = e instanceof GeminiError ? e : ac.signal.reason instanceof GeminiError ? ac.signal.reason : new GeminiError('Gemini 에 연결하지 못했어요', 503);
-            if (hasNext) continue outer;
+            if (hasNext) {
+              this.exhausted.set(spec.model, this.now() + BUSY_COOLDOWN_MS);
+              continue outer;
+            }
             continue;
           }
           clearTimeout(timer);
@@ -237,6 +250,7 @@ export class GeminiProvider implements Provider {
             continue outer;
           }
           if (!RETRYABLE.has(r.status)) throw lastError;
+          if (hasNext) this.exhausted.set(spec.model, this.now() + BUSY_COOLDOWN_MS);
           if (hasNext) continue outer; // 다른 모델이 남아 있으면 기다리지 않고 바로 넘어간다
         }
       }
@@ -289,13 +303,21 @@ export class GeminiProvider implements Provider {
 
       contents.push({ role: 'model', parts: modelParts });
       const responses: GeminiPart[] = [];
+      const replies: (string | undefined)[] = [];
       for (const call of calls) {
         const tool = tools.find((t) => t.name === call.name);
         const out = tool
-          ? await tool.run(call.args).catch(() => ({ result: '도구 실행 중 오류가 났다.', isError: true as const, action: undefined }))
-          : { result: `알 수 없는 도구: ${call.name}`, isError: true as const, action: undefined };
+          ? await tool.run(call.args).catch(() => ({ result: '도구 실행 중 오류가 났다.', isError: true as const, action: undefined, reply: undefined }))
+          : { result: `알 수 없는 도구: ${call.name}`, isError: true as const, action: undefined, reply: undefined };
         if (out.action) yield { type: 'action', action: out.action };
+        replies.push(out.isError ? undefined : out.reply);
         responses.push({ functionResponse: { name: call.name, response: out.isError ? { error: out.result } : { result: out.result } } });
+      }
+      // 카드만 띄우면 되는 요청은 여기서 끝낸다(AI 를 한 번 더 부르지 않는다).
+      if (replies.every((r) => r)) {
+        if (!stepText) yield { type: 'text', text: (wroteText ? '\n\n' : '') + [...new Set(replies)].join(' ') };
+        yield { type: 'done', stopReason: 'end', model, usage };
+        return;
       }
       contents.push({ role: 'user', parts: responses });
     }

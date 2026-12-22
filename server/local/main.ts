@@ -25,6 +25,7 @@ import { localAuth } from './local-auth.js';
 import { openPgliteDb } from './pglite-db.js';
 import { openPostgresDb } from './postgres-db.js';
 import { testMode } from '../src/usage.js';
+import { buildSms } from '../src/sms.js';
 import { relaxRunLimits } from '../src/team/orchestrator.js';
 import { AppUpdates } from '../src/updates/service.js';
 import * as repo from '../src/repo.js';
@@ -102,6 +103,13 @@ const google = keyBox ? new GoogleLinks({ db, box: keyBox, clientId: env.GOOGLE_
 
 const clientIp = (c: Parameters<typeof getConnInfo>[0]) => getConnInfo(c).remote.address ?? 'unknown';
 
+// 로그인 수단: 설정된 것만 켜진다(앱은 /config/auth 로 무엇이 켜졌는지 안다).
+const kakaoLogin = process.env.KAKAO_LOGIN === '1' && process.env.KAKAO_REST_API_KEY
+  ? { restKey: process.env.KAKAO_REST_API_KEY, clientSecret: process.env.KAKAO_CLIENT_SECRET || undefined, redirectUri: `${process.env.PUBLIC_BASE_URL?.replace(/\/$/, '') || publicUrl}/auth/v1/kakao/callback` }
+  : undefined;
+const appleIds = (process.env.APPLE_CLIENT_IDS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+const sendSms = buildSms(process.env);
+
 const app = new Hono();
 app.use('*', async (c, next) => {
   const started = Date.now();
@@ -110,7 +118,7 @@ app.use('*', async (c, next) => {
 });
 app.route(
   '/auth/v1',
-  localAuth({ pg, issuer, jwtSecret, publishableKey: env.LOCAL_PUBLISHABLE_KEY, clientIp, googleClientIds: env.GOOGLE_IOS_CLIENT_ID ? [env.GOOGLE_IOS_CLIENT_ID] : [] }),
+  localAuth({ pg, issuer, jwtSecret, publishableKey: env.LOCAL_PUBLISHABLE_KEY, clientIp, googleClientIds: env.GOOGLE_IOS_CLIENT_ID ? [env.GOOGLE_IOS_CLIENT_ID] : [], kakao: kakaoLogin, appleClientIds: appleIds, sendSms }),
 );
 // 앱 자체 업데이트(무료 SideStore 방식): GitHub 저장소에서 Claude Code 가 고치고 IPA 를 만들면, SideStore 가 이 서버의 소스 주소로 받아 간다.
 const updateKeyPath = join(env.LOCAL_DATA_DIR, 'sidestore-key');
@@ -163,7 +171,7 @@ app.route(
     calls,
     connections,
     google,
-    authConfig: { googleIosClientId: env.GOOGLE_IOS_CLIENT_ID },
+    authConfig: { googleIosClientId: env.GOOGLE_IOS_CLIENT_ID, kakao: Boolean(kakaoLogin), apple: appleIds.length > 0, phone: Boolean(sendSms) },
     publicBaseUrl: process.env.PUBLIC_BASE_URL || undefined,
     kakaoRestKey: process.env.KAKAO_REST_API_KEY || undefined,
   }),
@@ -188,6 +196,7 @@ const server = serve({ fetch: app.fetch, port: env.PORT, hostname: env.HOST }, (
       `  앱 업데이트(SideStore): ${updates.available ? `켜짐 · 주인 ${owners.length}명 · 소스 주소는 .local/sidestore-key 참고` : '꺼짐 (Claude 연결 후 APP_UPDATE_ENABLED=1 로 켬)'}`,
       `  사용 한도           : ${testMode.unlimited ? '무제한 (테스트 모드 — server/.env 의 UNLIMITED_TESTING=1)' : '기본 요금제 한도'}`,
       `  구글 로그인         : ${env.GOOGLE_IOS_CLIENT_ID ? '사용 가능' : '꺼짐 — server/.env 에 GOOGLE_IOS_CLIENT_ID 필요'}`,
+      `  카카오·애플·휴대폰  : ${kakaoLogin ? '켜짐' : '꺼짐(KAKAO_REST_API_KEY, KAKAO_LOGIN=1)'} · ${appleIds.length ? '켜짐' : '꺼짐(APPLE_CLIENT_IDS)'} · ${sendSms ? '켜짐' : '꺼짐(TWILIO_*, SMS_LOGIN=1)'}`,
       `  지메일·구글 캘린더  : ${google?.available ? '연결 가능' : '꺼짐 — GOOGLE_IOS_CLIENT_ID 필요'}`,
       `  내 AI 계정 연결     : ${connections?.available ? 'OpenRouter 사용 가능' : '꺼짐 — 공개 https 주소(npm run public) 필요'}`,
       `  AI 공급자           : ${providers.length ? providers.join(', ') : '없음 — 터미널에서 `ant auth login` 하면 서버를 다시 켜지 않아도 바로 쓰여요 (또는 server/.env 에 ANTHROPIC_API_KEY)'}`,
