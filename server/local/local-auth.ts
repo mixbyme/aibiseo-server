@@ -35,6 +35,10 @@ export interface LocalAuthOptions {
   /** 카카오 로그인. redirectUri 는 카카오 개발자 콘솔에 등록한 주소와 같아야 한다. */
   kakao?: { restKey: string; clientSecret?: string; redirectUri: string; fetchImpl?: typeof fetch };
   /** 휴대폰 인증번호 문자 보내기. 없으면 휴대폰 로그인 꺼짐. */
+  /** 카카오 계정 상태 변경 웹훅(연결 해제) 서명 확인용 공개 키. 테스트에서 바꾼다. */
+  kakaoKeys?: JWTVerifyGetKey;
+  /** 계정을 지우기 직전에 할 일(구글 권한 거두기 등). 실패해도 삭제는 계속한다. */
+  beforeDelete?: (userId: string) => Promise<void>;
   sendSms?: (to: string, text: string) => Promise<void>;
   now?: () => number;
 }
@@ -58,6 +62,10 @@ const defaultGoogleKeys = (): JWTVerifyGetKey =>
 
 let appleJwks: JWTVerifyGetKey | undefined;
 const defaultAppleKeys = (): JWTVerifyGetKey => (appleJwks ??= createRemoteJWKSet(new URL('https://appleid.apple.com/auth/keys')));
+
+let kakaoJwks: JWTVerifyGetKey | undefined;
+const defaultKakaoKeys = (): JWTVerifyGetKey => (kakaoJwks ??= createRemoteJWKSet(new URL('https://kauth.kakao.com/.well-known/jwks.json')));
+const USER_UNLINKED = 'https://schemas.openid.net/secevent/oauth/event-type/user-unlinked';
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 
@@ -152,6 +160,42 @@ export function localAuth(opts: LocalAuthOptions) {
     }
   });
 
+  /** 계정과 그 사람의 모든 데이터를 지운다(대화·연결·사용 기록 등은 auth.users 에 딸려 함께 지워진다). */
+  async function deleteUser(userId: string): Promise<void> {
+    await opts.beforeDelete?.(userId).catch((e) => console.warn('계정 삭제 전 정리 실패(삭제는 계속함)', e instanceof Error ? e.message : ''));
+    await opts.pg.transaction(async (tx) => {
+      await tx.query("delete from auth.phone_otps where phone in (select provider_user_id from auth.identities where user_id = $1 and provider = 'phone')", [userId]);
+      await tx.query('delete from auth.users where id = $1', [userId]);
+    });
+  }
+
+  // 카카오 쪽(카카오톡 설정의 '연결된 서비스' 등)에서 연결을 끊으면 카카오가 서명한 알림을 보낸다 → 우리 쪽 정보도 지운다.
+  app.post('/kakao/webhook', async (c) => {
+    const bad = (err: string, description: string) => c.json({ err, description }, 400);
+    if (!opts.kakao) return bad('invalid_request', 'disabled');
+    const raw = await c.req.text();
+    if (!raw || raw.length > 10_000) return bad('invalid_request', 'empty or too large');
+    let events: Record<string, { subject?: { sub?: unknown } }>;
+    let sub: unknown;
+    try {
+      const { payload } = await jwtVerify(raw.trim(), opts.kakaoKeys ?? defaultKakaoKeys(), { issuer: 'https://kauth.kakao.com', audience: opts.kakao.restKey, algorithms: ['RS256'], typ: 'secevent+jwt' });
+      events = (payload.events ?? {}) as typeof events;
+      sub = events[USER_UNLINKED]?.subject?.sub ?? payload.sub;
+    } catch (e) {
+      const claim = (e as { claim?: string }).claim;
+      return bad(claim === 'iss' ? 'invalid_issuer' : claim === 'aud' ? 'invalid_audience' : 'invalid_key', 'verification failed');
+    }
+    if (USER_UNLINKED in events && sub) {
+      const gone = (await opts.pg.query<{ user_id: string }>("delete from auth.identities where provider = 'kakao' and provider_user_id = $1 returning user_id", [String(sub)])).rows[0];
+      if (gone) {
+        // 다른 로그인 수단(구글 등)도 연결된 계정이면 계정은 남긴다.
+        const left = (await opts.pg.query<{ n: number }>('select count(*)::int as n from auth.identities where user_id = $1', [gone.user_id])).rows[0]?.n ?? 0;
+        if (left === 0) await deleteUser(gone.user_id);
+      }
+    }
+    return c.body(null, 202);
+  });
+
   app.use('*', async (c, next) => {
     if (c.req.header('apikey') !== opts.publishableKey) return fail(c, 401, 'no_authorization', 'Invalid API key');
     await next();
@@ -194,6 +238,19 @@ export function localAuth(opts: LocalAuthOptions) {
     return c.json(await issue(userId));
   });
 
+  /** 회원 탈퇴: 로그인한 본인만. 되돌릴 수 없다. */
+  app.delete('/user', async (c) => {
+    let userId: string | undefined;
+    try {
+      userId = (await jwtVerify(c.req.header('authorization')?.replace(/^Bearer\s+/i, '') ?? '', key, { issuer: opts.issuer, audience: 'authenticated' })).payload.sub;
+    } catch {
+      /* 아래에서 거절 */
+    }
+    if (!userId) return fail(c, 401, 'no_authorization', '다시 로그인한 뒤 해 주세요');
+    await deleteUser(userId);
+    return c.json({ deleted: true });
+  });
+
   // ── 휴대폰 번호 로그인 ──
   const otpHash = (phone: string, code: string) => createHmac('sha256', opts.jwtSecret).update(`otp:${phone}:${code}`).digest('hex');
 
@@ -224,7 +281,7 @@ export function localAuth(opts: LocalAuthOptions) {
     if (!ok) return fail(c, 429, 'over_sms_send_rate_limit', '인증번호는 1분에 한 번, 하루 5번까지 받을 수 있어요.');
     otpByIp.set(ip, [...recent, t]);
     try {
-      await opts.sendSms(phone, `[AI 비서] 인증번호 ${code} (5분 안에 입력). 다른 사람에게 알려 주지 마세요.`);
+      await opts.sendSms(phone, `[파우치] 인증번호 ${code} (5분 안에 입력). 다른 사람에게 알려 주지 마세요.`);
     } catch (e) {
       console.error('인증 문자 실패', e instanceof Error ? e.message : '');
       return fail(c, 502, 'sms_send_failed', '인증 문자를 보내지 못했어요. 잠시 후 다시 해 주세요.');

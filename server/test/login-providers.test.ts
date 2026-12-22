@@ -39,6 +39,59 @@ describe('카카오·애플·휴대폰 로그인', () => {
     expect((await app.request('/auth/v1/kakao/start?challenge=' + s256('v'))).status).toBe(422);
   });
 
+  describe('탈퇴', () => {
+    const count = async (id: string) => (await t.pg.query<{ n: number }>('select (select count(*) from auth.users where id = $1)::int + (select count(*) from public.conversations where user_id = $1)::int as n', [id])).rows[0]!.n;
+    const convo = (id: string) => t.pg.query('insert into public.conversations (user_id, title) values ($1, $2)', [id, '비밀']);
+
+    it('본인만 탈퇴할 수 있고, 대화까지 지워지고, 갱신 토큰도 못 쓴다. 다른 사람은 그대로', async () => {
+      const before: string[] = [];
+      build({ beforeDelete: async (id) => { before.push(id); throw new Error('구글 장애'); } });
+      const a = (await (await post('/signup', {})).json()) as { access_token: string; refresh_token: string; user: { id: string } };
+      const b = await anon();
+      await convo(a.user.id);
+      await convo(b.user.id);
+      const del = (bearer?: string) => app.request('/auth/v1/user', { method: 'DELETE', headers: { apikey: KEY, ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) } });
+      expect((await del()).status).toBe(401);
+      expect((await del('x.y.z')).status).toBe(401);
+      expect(await count(a.user.id)).toBe(2);
+      expect((await del(a.access_token)).status).toBe(200);
+      expect(before).toEqual([a.user.id]);
+      expect(await count(a.user.id)).toBe(0);
+      expect(await count(b.user.id)).toBe(2);
+      expect((await post('/token?grant_type=refresh_token', { refresh_token: a.refresh_token })).status).toBe(400);
+    });
+
+    it('카카오에서 연결을 끊으면 서명을 확인하고 지운다. 다른 로그인 수단이 있으면 계정은 남긴다', async () => {
+      const { publicKey, privateKey } = await generateKeyPair('RS256');
+      const other = await generateKeyPair('RS256');
+      build({ kakao: { restKey: 'rk', redirectUri: 'https://s/cb' }, kakaoKeys: async () => publicKey });
+      const EV = 'https://schemas.openid.net/secevent/oauth/event-type/user-unlinked';
+      const set = (sub: string, o: { aud?: string; key?: typeof privateKey; event?: string } = {}) =>
+        new SignJWT({ events: { [o.event ?? EV]: { subject: { subject_type: 'iss-sub', iss: 'https://kauth.kakao.com', sub }, reason: 'UNLINK_FROM_APPS' } } })
+          .setProtectedHeader({ alg: 'RS256', typ: 'secevent+jwt', kid: 'k' }).setIssuer('https://kauth.kakao.com').setAudience(o.aud ?? 'rk').setSubject(sub).setIssuedAt().sign(o.key ?? privateKey);
+      const hook = (body: string) => app.request('/auth/v1/kakao/webhook', { method: 'POST', headers: { 'content-type': 'application/secevent+jwt' }, body });
+      const a = await anon();
+      const b = await anon();
+      await convo(a.user.id);
+      const link = (id: string, provider: string, sub: string) => t.pg.query('insert into auth.identities (provider, provider_user_id, user_id) values ($1, $2, $3)', [provider, sub, id]);
+      await link(a.user.id, 'kakao', '111');
+      await link(b.user.id, 'kakao', '222');
+      await link(b.user.id, 'google', 'g');
+      expect((await hook('')).status).toBe(400);
+      expect((await hook(await set('111', { key: other.privateKey }))).status).toBe(400);
+      const wrongAud = await hook(await set('111', { aud: 'else' }));
+      expect([wrongAud.status, ((await wrongAud.json()) as { err: string }).err]).toEqual([400, 'invalid_audience']);
+      expect((await hook(await set('111', { event: 'https://x/other' }))).status).toBe(202);
+      expect(await count(a.user.id)).toBe(2);
+      expect((await hook(await set('111'))).status).toBe(202);
+      expect((await hook(await set('222'))).status).toBe(202);
+      expect((await hook(await set('999'))).status).toBe(202);
+      expect(await count(a.user.id)).toBe(0);
+      expect(await count(b.user.id)).toBe(1);
+      expect((await t.pg.query('select 1 from auth.identities where user_id = $1', [b.user.id])).rows).toHaveLength(1);
+    });
+  });
+
   describe('휴대폰', () => {
     beforeEach(() => build({ sendSms: async (to, text) => void sent.push({ to, text }) }));
     const code = () => /(\d{6})/.exec(sent.at(-1)!.text)![1]!;

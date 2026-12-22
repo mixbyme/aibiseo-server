@@ -120,7 +120,7 @@ app.use('*', async (c, next) => {
 });
 app.route(
   '/auth/v1',
-  localAuth({ pg, issuer, jwtSecret, publishableKey: env.LOCAL_PUBLISHABLE_KEY, clientIp, googleClientIds: [env.GOOGLE_IOS_CLIENT_ID, env.GOOGLE_WEB_CLIENT_ID].filter((x): x is string => Boolean(x)), kakao: kakaoLogin, appleClientIds: appleIds, sendSms }),
+  localAuth({ pg, issuer, jwtSecret, publishableKey: env.LOCAL_PUBLISHABLE_KEY, clientIp, googleClientIds: [env.GOOGLE_IOS_CLIENT_ID, env.GOOGLE_WEB_CLIENT_ID].filter((x): x is string => Boolean(x)), kakao: kakaoLogin, appleClientIds: appleIds, sendSms, beforeDelete: async (id) => { await google?.unlink(id); } }),
 );
 // 앱 자체 업데이트(무료 SideStore 방식): GitHub 저장소에서 Claude Code 가 고치고 IPA 를 만들면, SideStore 가 이 서버의 소스 주소로 받아 간다.
 const updateKeyPath = join(env.LOCAL_DATA_DIR, 'sidestore-key');

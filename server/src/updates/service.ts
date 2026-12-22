@@ -234,14 +234,14 @@ export class AppUpdates {
     if (row && this.o.report) {
       const text =
         v.status === 'success'
-          ? `🛠️ 앱 업데이트가 준비됐어요 (버전 ${v.version}).\n${v.summary ? `${v.summary}\n` : ''}아이폰의 SideStore 에서 AI 비서 업데이트를 눌러 설치해 주세요.`
+          ? `🛠️ 앱 업데이트가 준비됐어요 (버전 ${v.version}).\n${v.summary ? `${v.summary}\n` : ''}아이폰의 SideStore 에서 파우치 업데이트를 눌러 설치해 주세요.`
           : `🛠️ 앱 업데이트를 하지 못했어요: ${v.error}`;
       await this.o.report(row.user_id, row.conversation_id, text).catch((e) => this.log('업데이트 보고 실패', e));
     }
     if (row?.project_id && this.projectReport) {
       const text =
         v.status === 'success'
-          ? `새 버전 ${v.version} 이 준비됐어요.${v.summary ? `\n${v.summary}` : ''}\nSideStore 에서 AI 비서를 업데이트하면 적용돼요.`
+          ? `새 버전 ${v.version} 이 준비됐어요.${v.summary ? `\n${v.summary}` : ''}\nSideStore 에서 파우치를 업데이트하면 적용돼요.`
           : `앱을 업데이트하지 못했어요. ${v.error ?? ''}`;
       await this.projectReport(row.user_id, row.project_id, text, v.status === 'success', id).catch((e) => this.log('업데이트 채널 보고 실패', e));
     }
@@ -264,17 +264,17 @@ export class AppUpdates {
         minOSVersion: '18.0',
       }));
     return {
-      name: 'AI 비서',
+      name: '파우치',
       identifier: 'com.aibiseo.source',
       subtitle: '내가 말하면 AI 가 고쳐 주는 앱',
       iconURL: `${base}/icon.png`,
       apps: [
         {
-          name: 'AI 비서',
+          name: '파우치',
           bundleIdentifier: this.o.bundleId,
-          developerName: 'AI 비서',
+          developerName: '파우치',
           subtitle: '말하면 AI 가 업데이트해 주는 비서',
-          localizedDescription: 'AI 비서 앱. 앱에서 바꿔 달라고 하면 AI 가 앱을 고쳐 새 버전을 만들어요.',
+          localizedDescription: '파우치 앱. 앱에서 바꿔 달라고 하면 AI 가 앱을 고쳐 새 버전을 만들어요.',
           iconURL: `${base}/icon.png`,
           tintColor: '7C4DFF',
           versions,
