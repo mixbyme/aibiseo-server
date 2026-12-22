@@ -188,6 +188,22 @@ describe('API', () => {
     expect(fake.requests).toHaveLength(1);
   });
 
+  it('되돌리기: 고른 요청과 그 뒤의 대화만 지우고, AI 도 잊는다. 남의 대화는 못 지운다', async () => {
+    const first = await chat(a, { message: '첫 요청' });
+    const conversationId = first.events[0]!.data.conversationId;
+    const second = await chat(a, { message: '둘째 요청', conversationId });
+    await chat(a, { message: '셋째 요청', conversationId });
+    const target = `/v1/conversations/${conversationId}/messages/${second.events[0]!.data.userMessageId}`;
+    expect((await call('DELETE', target, b)).status).toBe(404);
+    const res = await call('DELETE', target, a);
+    expect((await res.json()).deleted).toBe(4);
+    const left = await (await call('GET', `/v1/conversations/${conversationId}/messages`, a)).json();
+    expect(left.messages.map((m: { role: string }) => m.role)).toEqual(['user', 'assistant']);
+    expect((await call('DELETE', target, a)).status).toBe(404);
+    await chat(a, { message: '다시', conversationId });
+    expect(JSON.stringify(fake.requests.at(-1)!.req.messages)).not.toContain('둘째 요청');
+  });
+
   it('모든 대화 삭제는 내 대화만 지운다', async () => {
     await chat(a, { message: 'A 대화' });
     await chat(b, { message: 'B 대화' });

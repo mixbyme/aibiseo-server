@@ -55,6 +55,16 @@ export async function listMessages(q: Query, conversationId: string, limit = 200
   );
 }
 
+/** 되돌리기: 이 메시지와 그 뒤의 대화를 모두 지운다. 없는 메시지면 0. */
+export async function rewindTo(q: Query, conversationId: string, messageId: string): Promise<number> {
+  const rows = await q(
+    `delete from public.messages where conversation_id = $1
+        and created_at >= (select created_at from public.messages where id = $2 and conversation_id = $1) returning id`,
+    [conversationId, messageId],
+  );
+  return rows.length;
+}
+
 export async function addMessage(
   q: Query,
   conversationId: string,

@@ -257,6 +257,18 @@ export function createApp(deps: AppDeps) {
     return c.json({ messages: result });
   });
 
+  app.delete('/v1/conversations/:id/messages/:messageId', async (c) => {
+    const id = UuidParam.safeParse(c.req.param('id'));
+    const messageId = UuidParam.safeParse(c.req.param('messageId'));
+    if (!id.success || !messageId.success) throw jsonError(404, 'not_found', '메시지를 찾을 수 없어요');
+    const userId = c.get('userId');
+    // 답변을 저장하는 중에 지우면 뒤늦게 저장된 답만 남는다
+    if (activeStreams.has(userId)) throw jsonError(409, 'busy', '답변이 끝난 뒤에 되돌릴 수 있어요');
+    const deleted = await db.asUser(userId, (q) => repo.rewindTo(q, id.data, messageId.data));
+    if (!deleted) throw jsonError(404, 'not_found', '메시지를 찾을 수 없어요');
+    return c.json({ deleted });
+  });
+
   app.delete('/v1/conversations', async (c) => {
     const rows = await db.asUser(c.get('userId'), (q) => q('delete from public.conversations returning id'));
     return c.json({ deleted: rows.length });
@@ -312,9 +324,9 @@ export function createApp(deps: AppDeps) {
       } else {
         id = await repo.createConversation(q, body.message.slice(0, 40));
       }
-      await repo.addMessage(q, id, 'user', storedMessage);
+      const userMessageId = await repo.addMessage(q, id, 'user', storedMessage);
       await repo.touchConversation(q, id);
-      return { id, rows: await repo.listMessages(q, id, 60) };
+      return { id, userMessageId, rows: await repo.listMessages(q, id, 60) };
     });
     if (!conv) throw jsonError(404, 'not_found', '대화를 찾을 수 없어요');
 
@@ -364,7 +376,7 @@ export function createApp(deps: AppDeps) {
       };
 
       try {
-        await send('start', { conversationId: conv.id, tier });
+        await send('start', { conversationId: conv.id, userMessageId: conv.userMessageId, tier });
         for await (const { event, spec: s } of chatRouter.stream(tier, req, abort.signal, tools)) {
           spec = s;
           if (event.type === 'text') {
