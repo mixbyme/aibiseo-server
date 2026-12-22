@@ -1,6 +1,6 @@
 import { jsonType } from '../local/postgres-db.js';
 import { describe, expect, it } from 'vitest';
-import { DOCUMENT_TOOL, describeForecast, generateImage, imageTool, weatherTool } from '../src/ai/extras.js';
+import { DOCUMENT_TOOL, describeForecast, generateImage, imageTool, weatherTool, knownPlace } from '../src/ai/extras.js';
 
 const forecast = {
   current: { temperature_2m: 0.5, apparent_temperature: -2.4, weather_code: 2, relative_humidity_2m: 77, wind_speed_10m: 7.2 },
@@ -82,6 +82,21 @@ describe('예비 날씨(MET Norway)', () => {
     expect(r.result).toContain('최저 -2°C / 최고 6°C');
     expect(r.result).toContain('1.8mm');
     expect(r.result).not.toContain('강수확률');
+  });
+});
+
+describe('장소', () => {
+  it('주요 도시는 장소 찾기 서비스 없이 좌표를 안다', async () => {
+    expect(knownPlace('서울특별시')).toEqual({ lat: 37.567, lon: 126.978 });
+    expect(knownPlace('서울 강남구')!.lat).toBeCloseTo(37.498);
+    expect(knownPlace('경기도 광주시')!.lat).toBeCloseTo(37.429);
+    expect(knownPlace('파리')).toBeNull();
+    const urls: string[] = [];
+    const f = (async (u: string | URL) => (urls.push(String(u)), Response.json({ daily: { time: ['2026-12-22'] } }))) as typeof fetch;
+    const r = await weatherTool(undefined, undefined, f).run({ place: '부산', lat: null, lon: null, days: '2' });
+    expect(r.isError).toBeUndefined();
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toContain('latitude=35.180');
   });
 });
 

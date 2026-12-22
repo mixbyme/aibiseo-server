@@ -170,7 +170,32 @@ export async function geocode(name: string, fetchImpl: typeof fetch = fetch): Pr
   return city ? { lat: city.latitude, lon: city.longitude, name: city.name } : null;
 }
 
+/** 자주 묻는 곳의 좌표. 장소 찾기 서비스가 거절해도(무료 서버는 자주 막힌다) 바로 답할 수 있게 한다. */
+const PLACES: Record<string, [number, number]> = {
+  서울: [37.567, 126.978], 부산: [35.18, 129.075], 대구: [35.871, 128.601], 인천: [37.456, 126.705], 광주: [35.16, 126.852], 대전: [36.35, 127.385], 울산: [35.539, 129.311], 세종: [36.48, 127.289], 제주: [33.5, 126.531], 서귀포: [33.254, 126.56], 수원: [37.263, 127.029], 성남: [37.42, 127.127], 분당: [37.383, 127.119], 용인: [37.241, 127.178], 고양: [37.658, 126.832], 일산: [37.66, 126.77], 부천: [37.503, 126.766], 안산: [37.322, 126.831], 안양: [37.394, 126.957], 평택: [36.992, 127.113], 화성: [37.2, 126.831], 동탄: [37.2, 127.073], 의정부: [37.738, 127.034], 남양주: [37.636, 127.217], 파주: [37.76, 126.78], 김포: [37.615, 126.716], 하남: [37.539, 127.215], 판교: [37.395, 127.111], 춘천: [37.881, 127.73], 강릉: [37.752, 128.876], 원주: [37.342, 127.92], 속초: [38.207, 128.592], 청주: [36.642, 127.489], 충주: [36.991, 127.926], 천안: [36.815, 127.114], 아산: [36.79, 127.002], 전주: [35.824, 127.148], 군산: [35.968, 126.737], 익산: [35.948, 126.958], 목포: [34.812, 126.392], 여수: [34.76, 127.662], 순천: [34.951, 127.487], 포항: [36.019, 129.343], 경주: [35.856, 129.225], 구미: [36.12, 128.344], 안동: [36.568, 128.73], 창원: [35.228, 128.681], 김해: [35.229, 128.889], 진주: [35.18, 128.108], 거제: [34.881, 128.621], 통영: [34.854, 128.433], 울릉도: [37.484, 130.906], 독도: [37.242, 131.865], 강남: [37.498, 127.028], 홍대: [37.557, 126.925], 잠실: [37.513, 127.1], 여의도: [37.522, 126.924], 해운대: [35.163, 129.164],
+};
+
+export function knownPlace(name: string): { lat: number; lon: number } | null {
+  const words = name.replace(/대한민국|한국/g, ' ').trim().split(/\s+/).map((w) => w.replace(/(특별자치시|특별자치도|특별시|광역시|시내|시|역|구|도)$/, ''));
+  // "서울 강남구"처럼 여러 개면 더 자세한 뒤쪽을 쓴다. 한 단어라도 모르는 곳이면 그 앞(더 넓은 곳)으로 답한다.
+  // 다만 "경기 광주"는 광주광역시가 아니라서 제외한다.
+  if (/경기.*광주/.test(name)) return { lat: 37.429, lon: 127.255 };
+  for (const w of words.reverse()) if (Object.hasOwn(PLACES, w)) return { lat: PLACES[w]![0], lon: PLACES[w]![1] };
+  return null;
+}
+
 const SEOUL = { lat: 37.5665, lon: 126.978, name: '서울' };
+
+/** AI 가 숫자를 글자로 보내거나 null·빈 글자로 비우는 일이 있어 먼저 정리한다 */
+function cleanWeatherInput(input: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries((input ?? {}) as Record<string, unknown>)) {
+    if (v === null || v === undefined || (typeof v === 'string' && !v.trim())) continue;
+    out[k] = k !== 'place' && typeof v === 'string' && Number.isFinite(Number(v)) ? Number(v) : v;
+  }
+  if (typeof out.days === 'number') out.days = Math.min(7, Math.max(1, Math.round(out.days)));
+  return out;
+}
 
 export function weatherTool(loc: UserLocation | undefined, now: () => Date = () => new Date(), fetchImpl: typeof fetch = fetch): ToolDef {
   return {
@@ -195,15 +220,20 @@ export function weatherTool(loc: UserLocation | undefined, now: () => Date = () 
           lon: z.number().min(-180).max(180).optional(),
           days: z.number().int().min(1).max(7).optional(),
         })
-        .safeParse(input ?? {});
-      if (!p.success) return { result: '입력이 올바르지 않다.', isError: true };
+        .safeParse(cleanWeatherInput(input));
+      if (!p.success) {
+        console.warn('날씨: 도구 입력 오류 —', p.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join(', '));
+        return { result: '입력이 올바르지 않다. place 와 숫자 lat·lon 을 넣어 다시 호출한다.', isError: true };
+      }
       const { place, lat, lon } = p.data;
       let target = loc ? { lat: loc.lat, lon: loc.lon, name: loc.name ?? '현재 위치' } : SEOUL;
       if (place) {
+        const known = knownPlace(place);
         if (lat !== undefined && lon !== undefined) target = { lat, lon, name: place };
+        else if (known) target = { ...known, name: place };
         else {
           const g = await geocode(place, fetchImpl).catch(() => null);
-          if (!g) return { result: `"${place}" 위치를 찾지 못했다. 사용자에게 다른 이름(시·구)으로 물어본다.`, isError: true };
+          if (!g) return { result: `"${place}" 위치를 찾지 못했다. 네가 아는 그 장소의 대략적인 위도·경도를 lat·lon 에 넣어 이 도구를 다시 호출한다. 좌표도 모르면 사용자에게 다른 이름(시·구)을 물어본다.`, isError: true };
           target = { ...g, name: place };
         }
       }

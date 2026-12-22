@@ -124,6 +124,8 @@ export class GeminiProvider implements Provider {
   private autoList: Promise<string[]> | null = null;
   /** 사용량을 다 쓴 모델 → 다시 써 볼 시각 */
   private readonly exhausted = new Map<string, number>();
+  /** 그중 무료 사용량을 다 쓴 것(붐비는 것과 달리 다시 보내도 소용없다) */
+  private readonly quotaOut = new Map<string, number>();
   private readonly now: () => number = Date.now;
 
   constructor(
@@ -147,10 +149,20 @@ export class GeminiProvider implements Provider {
     });
     const rest = await this.autoList.catch(() => [] as string[]);
     let all = [first, ...rest.filter((m) => m !== first)];
-    // 짧은 판단은 1초 안팎으로 답하는 Flash Lite 를 먼저.
-    if (fast) all = [...all.filter((m) => m.endsWith('-lite')), ...all.filter((m) => !m.endsWith('-lite'))];
-    // 사용량을 다 쓴 모델은 뒤로 미룬다(모두 다 썼으면 그래도 순서대로 시도).
     const t = this.now();
+    if (fast) {
+      // 빠른 답은 1초 안팎으로 답하는 Flash Lite 를 먼저, 큰 모델은 하나만 거치고,
+      // 모두 붐비면 가장 빠른 모델에 한 번 더(이번에는 넉넉히 기다려) 보낸다.
+      const lites = all.filter((m) => m.endsWith('-lite') && (this.quotaOut.get(m) ?? 0) <= t);
+      if (lites.length) {
+        const busy = (m: string) => (this.exhausted.get(m) ?? 0) > t;
+        const order = [...lites.filter((m) => !busy(m)), ...lites.filter(busy)];
+        const big = all.filter((m) => !m.endsWith('-lite') && !busy(m)).slice(0, 1);
+        return [...order, ...big, order[0]!];
+      }
+      all = [...all.filter((m) => m.endsWith('-lite')), ...all.filter((m) => !m.endsWith('-lite'))];
+    }
+    // 사용량을 다 쓴 모델은 뒤로 미룬다(모두 다 썼으면 그래도 순서대로 시도).
     const ready = all.filter((m) => (this.exhausted.get(m) ?? 0) <= t);
     return [...ready, ...all.filter((m) => !ready.includes(m))];
   }
@@ -244,6 +256,7 @@ export class GeminiProvider implements Provider {
           lastError = new GeminiError(message, r.status);
           if (isQuota(r.status, message)) {
             this.exhausted.set(spec.model, this.now() + QUOTA_COOLDOWN_MS);
+            this.quotaOut.set(spec.model, this.now() + QUOTA_COOLDOWN_MS);
             continue outer; // 기다리지 않고 바로 다음 모델
           }
           if (r.status === 404 && hasNext) {

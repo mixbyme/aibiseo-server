@@ -170,6 +170,21 @@ describe('Gemini 가 붐빌 때(503)', () => {
     expect(events.map((e) => e.type)).toEqual(['action', 'text', 'done']);
   });
 
+  it('빠른 모델들이 모두 붐비면 큰 모델 하나를 거쳐 가장 빠른 모델에 한 번 더 보낸다', async () => {
+    const tried: string[] = [];
+    const f = (async (u: string | URL) => {
+      const url = String(u);
+      if (url.includes('/models?')) return Response.json({ models: ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'].map((n) => ({ name: `models/${n}`, supportedGenerationMethods: ['generateContent'] })) });
+      tried.push(/models\/([^:]+):/.exec(url)![1]!);
+      if (tried.length < 4) return Response.json({ error: { message: 'high demand' } }, { status: 503 });
+      return new Response('data: {"candidates":[{"content":{"parts":[{"text":"네"}]},"finishReason":"STOP"}]}\n\n');
+    }) as typeof fetch;
+    const out: { type: string }[] = [];
+    for await (const e of new GeminiProvider('k', f, [0]).stream({ provider: 'gemini', model: GEMINI_AUTO, maxTokens: 100 }, { ...req, fast: true }, new AbortController().signal)) out.push(e);
+    expect(tried).toEqual(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+    expect(out.at(-1)!.type).toBe('done');
+  });
+
   it('짧은 판단(fast)은 Flash Lite 를 먼저 쓴다', async () => {
     const tried: string[] = [];
     const f = (async (url: string | URL) => {
