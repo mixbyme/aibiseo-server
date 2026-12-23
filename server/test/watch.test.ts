@@ -4,7 +4,7 @@ import { isPublicAddress, pageFetcher, PageError, robotsAllow, safeUrl } from '.
 import { parseJoongna, parsePrice, visibleText } from '../src/watch/parse.js';
 import { check, MAX_WATCHES, WatchInput, WatchService } from '../src/watch/service.js';
 import { watchRoutes } from '../src/watch/routes.js';
-import { GUIDES, guideUrl, macTool, WATCH_TOOLS, type Guide } from '../src/watch/tools.js';
+import { GUIDES, guideUrl, macTool, screenTools, WATCH_TOOLS, type Guide } from '../src/watch/tools.js';
 import { makeTestDb } from './helpers.js';
 
 const joongna = (items: { seq: number; title: string; price: number; state?: number }[]) => {
@@ -199,5 +199,13 @@ describe('맥 비서 카드', () => {
     const r = await on.run({ title: '치킨 주문', request: '근처 평점 좋은 치킨집에서 후라이드 한 마리' });
     expect(r).toMatchObject({ action: { kind: 'mac_agent', title: '치킨 주문' }, result: expect.stringContaining('됐다고 말하지 않는다') });
     expect(await on.run({ title: '' })).toMatchObject({ isError: true });
+  });
+  it('맥이 연결돼 있으면 KTX 예매는 맥 비서로, 취소표 이야기는 예약대기 안내로 간다', async () => {
+    const korail = { screen: 'korail', title: 'KTX', steps: ['a'] };
+    const go = (services: string[], m: string) => screenTools(services, m).find((t) => t.name === 'open_screen')!.run(korail);
+    expect(await go(['mac'], '부산 가는 KTX 끊어줘')).toMatchObject({ isError: true });
+    expect(await go(['mac'], 'KTX 취소표 나오면 알려줘')).toMatchObject({ action: { kind: 'open_link' } });
+    expect(await go(['mac_off'], '부산 가는 KTX 끊어줘')).toMatchObject({ action: { kind: 'open_link' } });
+    expect(screenTools([], '치킨').some((t) => t.name === 'ask_mac')).toBe(false);
   });
 });

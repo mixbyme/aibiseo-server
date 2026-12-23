@@ -23,7 +23,7 @@ import { mailDigestRoutes } from './google/digest.js';
 import { suggestRoutes } from './google/suggest.js';
 import { watchRoutes } from './watch/routes.js';
 import { WatchService } from './watch/service.js';
-import { macTool, WATCH_TOOLS } from './watch/tools.js';
+import { screenTools } from './watch/tools.js';
 import { AppService } from './apps/service.js';
 import { appBuilderTool, appRoutes } from './apps/routes.js';
 import type { AppUpdates } from './updates/service.js';
@@ -350,8 +350,7 @@ export function createApp(deps: AppDeps) {
       DOCUMENT_TOOL,
       imageTool(),
       ...ASSISTANT_TOOLS,
-      ...WATCH_TOOLS,
-      ...(services.includes('mac') || services.includes('mac_off') ? [macTool(services.includes('mac'))] : []),
+      ...screenTools(services, body.message),
       appBuilderTool(apps, userId),
       ...(canUpdate ? [APP_UPDATE_TOOL] : []),
       ...(services.includes('coupang') ? [SHOP_TOOL] : []),

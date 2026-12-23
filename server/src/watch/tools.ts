@@ -183,3 +183,20 @@ export function macTool(paired: boolean): ToolDef {
     },
   };
 }
+
+/** 감시·화면 도구에 맥 비서를 더한다. 맥이 연결돼 있으면 KTX 예매는 코레일 화면 대신 맥 비서가 맡는다(취소표·매진 이야기는 예약대기 안내 그대로). */
+export function screenTools(services: readonly string[], message: string): ToolDef[] {
+  const paired = services.includes('mac');
+  if (!paired) return services.includes('mac_off') ? [...WATCH_TOOLS, macTool(false)] : WATCH_TOOLS;
+  const waiting = /취소\s*표|빈\s*자리|매진|예약\s*대기|잔여석/.test(message);
+  return [
+    ...WATCH_TOOLS.map((t) => (t.name !== 'open_screen' || waiting ? t : {
+      ...t,
+      run: async (input: unknown, ...rest: unknown[]) =>
+        (input as { screen?: string } | null)?.screen === 'korail'
+          ? { result: 'KTX·기차 예매는 open_screen 이 아니라 ask_mac 으로 맡긴다. 지금 ask_mac 을 부른다.', isError: true }
+          : (t.run as (...a: unknown[]) => ReturnType<ToolDef['run']>)(input, ...rest),
+    })),
+    macTool(true),
+  ];
+}
