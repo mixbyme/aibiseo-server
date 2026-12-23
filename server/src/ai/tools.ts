@@ -24,7 +24,8 @@ export type AssistantAction =
   | { kind: 'watch'; title: string; detail: string; spec: WatchSpec }
   | { kind: 'routine'; title: string; time: string; days: number[]; url?: string }
   | { kind: 'open_link'; title: string; name: string; url: string; steps: string[] }
-  | { kind: 'calendar_cleanup'; title: string };
+  | { kind: 'calendar_cleanup'; title: string }
+  | { kind: 'mac_agent'; title: string; request: string };
 
 /** 외부 연결 API 가 없어 "앱·웹 화면 바로 열기"로 연결하는 서비스 */
 export const LINK_SERVICES = {

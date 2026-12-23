@@ -23,7 +23,7 @@ import { mailDigestRoutes } from './google/digest.js';
 import { suggestRoutes } from './google/suggest.js';
 import { watchRoutes } from './watch/routes.js';
 import { WatchService } from './watch/service.js';
-import { WATCH_TOOLS } from './watch/tools.js';
+import { macTool, WATCH_TOOLS } from './watch/tools.js';
 import { AppService } from './apps/service.js';
 import { appBuilderTool, appRoutes } from './apps/routes.js';
 import type { AppUpdates } from './updates/service.js';
@@ -73,7 +73,7 @@ const ChatBody = z.object({
   message: z.string().trim().min(1).max(4000),
   assistantName: z.string().max(20).optional(),
   persona: z.string().max(500).optional(),
-  services: z.array(z.enum(['coupang', 'gmail', 'gcal', ...LINK_SERVICE_IDS])).max(20).optional(),
+  services: z.array(z.enum(['coupang', 'gmail', 'gcal', 'mac', 'mac_off', ...LINK_SERVICE_IDS])).max(20).optional(),
   /** 날씨용 대략 위치(앱이 소수 둘째 자리까지만 보낸다). 저장하지 않는다. */
   location: z.object({ lat: z.number().min(-90).max(90), lon: z.number().min(-180).max(180), name: z.string().trim().max(40).optional() }).optional(),
   /** 사진·파일(이번 답변에만 쓰고 저장하지 않는다) */
@@ -351,6 +351,7 @@ export function createApp(deps: AppDeps) {
       imageTool(),
       ...ASSISTANT_TOOLS,
       ...WATCH_TOOLS,
+      ...(services.includes('mac') || services.includes('mac_off') ? [macTool(services.includes('mac'))] : []),
       appBuilderTool(apps, userId),
       ...(canUpdate ? [APP_UPDATE_TOOL] : []),
       ...(services.includes('coupang') ? [SHOP_TOOL] : []),

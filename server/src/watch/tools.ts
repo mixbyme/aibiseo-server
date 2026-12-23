@@ -160,3 +160,26 @@ export const WATCH_TOOLS: ToolDef[] = [
     }),
   },
 ];
+
+/**
+ * 사용자의 맥에서 도는 비서(backend/)에게 일을 넘기는 카드. 앱이 맥과 직접 통신하므로 이 서버는 결과를 모른다.
+ * paired: 앱이 맥과 연결돼 있는지. 연결 전에는 카드가 연결 방법을 안내한다.
+ */
+export function macTool(paired: boolean): ToolDef {
+  return {
+    name: 'ask_mac',
+    description:
+      `배달 음식 주문${paired ? ', 식당·매장 예약, KTX·기차 예매' : ''}를 사용자의 맥에 있는 비서에게 맡기는 카드를 띄운다. 음식 이름, 가게, 조건, 날짜, 시간, 인원, 요청사항을 사용자가 말한 그대로 request 에 빠짐없이 옮긴다(앞 대화에서 말한 것도 합친다). ` +
+      '빠진 것이 있어도 되묻지 말고 바로 부른다. 필요한 것은 맥 비서가 직접 묻는다. 결제와 예약 확정은 하지 않고 그 직전에 멈춘다. 음식점 정보나 요리법을 묻는 말에는 쓰지 않는다.',
+    inputSchema: { type: 'object', properties: { title: { type: 'string', description: '짧은 제목. 예: "후라이드 치킨 주문"' }, request: { type: 'string', description: '맡길 일을 한두 문장으로' } }, required: ['title', 'request'] },
+    run: async (input) => {
+      const p = z.object({ title: short(40), request: short(400) }).safeParse(input);
+      if (!p.success) return bad(p.error);
+      return {
+        result: '맥 비서 카드를 보여 줬다. 진행 상황과 결과는 카드에 나온다. 주문이나 예약이 됐다고 말하지 않는다.',
+        action: { kind: 'mac_agent', title: p.data.title, request: p.data.request },
+        reply: paired ? '맥 비서에게 맡겼어요. 준비되면 카드에서 확인하고 승인해 주세요.' : '이 일은 내 맥의 비서가 해요. 카드에서 연결 방법을 확인해 주세요.',
+      };
+    },
+  };
+}

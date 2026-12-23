@@ -4,7 +4,7 @@ import { isPublicAddress, pageFetcher, PageError, robotsAllow, safeUrl } from '.
 import { parseJoongna, parsePrice, visibleText } from '../src/watch/parse.js';
 import { check, MAX_WATCHES, WatchInput, WatchService } from '../src/watch/service.js';
 import { watchRoutes } from '../src/watch/routes.js';
-import { GUIDES, guideUrl, WATCH_TOOLS, type Guide } from '../src/watch/tools.js';
+import { GUIDES, guideUrl, macTool, WATCH_TOOLS, type Guide } from '../src/watch/tools.js';
 import { makeTestDb } from './helpers.js';
 
 const joongna = (items: { seq: number; title: string; price: number; state?: number }[]) => {
@@ -188,5 +188,16 @@ describe('AI 도구', () => {
     expect((await run('propose_routine', { title: '출석체크', time: '09:00', days: [7, 1, 2, 3, 4, 5, 6] })).action).toEqual({ kind: 'routine', title: '출석체크', time: '09:00', days: [] });
     expect((await run('propose_routine', { title: '출석체크', time: '9시' })).isError).toBe(true);
     expect((await run('propose_routine', { title: '쿠폰', time: '09:57', url: 'javascript:alert(1)' })).isError).toBe(true);
+  });
+});
+
+describe('맥 비서 카드', () => {
+  it('연결됐으면 예약·기차까지, 아니면 음식 주문만 맡고 결과를 지어내지 않는다', async () => {
+    const on = macTool(true), off = macTool(false);
+    expect(on.description).toContain('KTX');
+    expect(off.description).not.toContain('KTX');
+    const r = await on.run({ title: '치킨 주문', request: '근처 평점 좋은 치킨집에서 후라이드 한 마리' });
+    expect(r).toMatchObject({ action: { kind: 'mac_agent', title: '치킨 주문' }, result: expect.stringContaining('됐다고 말하지 않는다') });
+    expect(await on.run({ title: '' })).toMatchObject({ isError: true });
   });
 });
