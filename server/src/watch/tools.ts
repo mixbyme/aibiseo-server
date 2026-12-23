@@ -67,7 +67,7 @@ export const WATCH_TOOLS: ToolDef[] = [
   {
     name: 'propose_watch',
     description:
-      '사용자가 "올라오면/내려가면/재입고되면 알려 줘"처럼 계속 지켜봐 달라고 할 때 감시 카드를 띄운다. 서버가 약 1시간마다 확인한다. ' +
+      '사용자가 "올라오면/내려가면/재입고되면 알려 줘"처럼 계속 지켜봐 달라고 할 때 감시 카드를 띄운다. 중고나라는 사용자의 아이폰이(앱을 열 때와 하루 몇 번), 나머지는 서버가 약 1시간마다 확인한다. ' +
       'kind=joongna: 중고나라 새 매물(keyword 는 제목에 꼭 있을 핵심 단어만 짧게, min_price/max_price 원, exclude 뺄 단어). ' +
       'kind=price: 상품 페이지 가격(url 필수, target 원 이하면 알림. 없으면 내려갈 때마다). ' +
       'kind=text: 공개 페이지에 글자가 나타나거나 사라지면(url, text, when=appears|disappears. 예: 품절이 사라지면). ' +
@@ -94,7 +94,7 @@ export const WATCH_TOOLS: ToolDef[] = [
       return {
         result: '감시 카드를 보여 줬다. 사용자가 "감시 시작"을 눌러야 시작된다. 이미 시작했다고 말하지 않는다.',
         action: { kind: 'watch', title: p.data.title, detail: describe(p.data), spec: p.data },
-        reply: '조건을 확인하고 감시 시작을 눌러 주세요. 약 1시간마다 확인할게요.',
+        reply: p.data.kind === 'joongna' ? '조건을 확인하고 감시 시작을 눌러 주세요. 새 매물이 올라오면 알려 드릴게요.' : '조건을 확인하고 감시 시작을 눌러 주세요. 약 1시간마다 확인할게요.',
       };
     },
   },

@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { Db } from '../db.js';
-import { PageError, pageFetcher, safeUrl, type PageFetcher } from './fetch.js';
+import type { Db, Query } from '../db.js';
+import { pageBody, PageError, pageFetcher, safeUrl, type PageFetcher } from './fetch.js';
 import { parseJoongna, parsePrice, squash, visibleText, type Listing } from './parse.js';
 
 /** 사용자 한 명이 켤 수 있는 감시 수 */
@@ -22,6 +22,13 @@ export interface State { maxSeq?: number; price?: number; hit?: boolean; present
 interface Row { id: string; user_id: string; kind: WatchSpec['kind']; title: string; params: Record<string, unknown>; state: State; status: 'active' | 'paused'; error: string | null; fails: number; checked_at: Date | string | null; created_at: Date | string }
 interface HitRow { id: string; watch_id: string; title: string; detail: string; url: string; seen: boolean; created_at: Date | string }
 export interface Hit { title: string; detail: string; url: string }
+
+/**
+ * 중고나라는 클라우드 서버의 접속을 막는다(2026-12-23 확인). 우회하지 않고, 사용자의 아이폰이 자기 인터넷으로
+ * 검색 페이지를 읽어 보내면 서버는 조건에 맞는 새 매물만 골라 준다. 나머지 종류는 서버가 직접 확인한다.
+ */
+export const PageInput = z.object({ status: z.number().int().min(0).max(599), html: z.string().max(3_000_000) });
+export type PhonePage = z.infer<typeof PageInput>;
 
 export class WatchError extends Error {
   constructor(readonly status: 400 | 404 | 409, readonly code: string, message: string) { super(message); }
@@ -95,12 +102,12 @@ export class WatchService {
   }
   stop() { if (this.timer) clearInterval(this.timer); this.timer = null; }
 
-  private probed: { at: number; result: Promise<{ joongna: boolean; error?: string }> } | null = null;
-  /** 이 서버에서 매물을 읽을 수 있는지 점검(로그인 없이 볼 수 있어 1시간에 한 번만 실제로 확인한다) */
+  private probed: { at: number; result: Promise<{ ok: boolean; error?: string }> } | null = null;
+  /** 이 서버에서 상품 가격을 읽을 수 있는지 점검(로그인 없이 볼 수 있어 1시간에 한 번만 실제로 확인한다) */
   probe() {
     const at = this.now().getTime();
     if (!this.probed || at - this.probed.at > 3600_000)
-      this.probed = { at, result: check({ kind: 'joongna', title: '점검', keyword: '아이패드' }, {}, this.o.fetchPage!).then(() => ({ joongna: true }), (e) => ({ joongna: false, error: e instanceof PageError ? e.message : '확인하지 못했어요' })) };
+      this.probed = { at, result: check({ kind: 'price', title: '점검', url: 'https://www.apple.com/kr/shop/buy-airpods/airpods-pro-3' }, {}, this.o.fetchPage!).then(() => ({ ok: true }), (e) => ({ ok: false, error: e instanceof PageError ? e.message : '확인하지 못했어요' })) };
     return this.probed.result;
   }
 
@@ -113,13 +120,14 @@ export class WatchService {
   }
 
   /** 만들면서 바로 한 번 확인한다. 읽을 수 없는 곳이면 저장하지 않고 이유를 알려 준다. */
-  async create(userId: string, spec: WatchSpec) {
+  async create(userId: string, spec: WatchSpec, page?: PhonePage) {
+    if (spec.kind === 'joongna' && !page) throw new WatchError(400, 'page_needed', '중고나라는 아이폰에서 확인해요. 토독을 최신 버전으로 바꿔 주세요.');
     const full = () => new WatchError(409, 'too_many', `감시는 ${MAX_WATCHES}개까지 켤 수 있어요. 안 쓰는 것을 지워 주세요.`);
     const count = () => this.o.db.asUser(userId, async (q) => (await q<{ n: number }>('select count(*)::int as n from public.watches'))[0]!.n);
     if ((await count()) >= MAX_WATCHES) throw full();
     let r;
     try {
-      r = await check(spec, {}, this.o.fetchPage!);
+      r = await check(spec, {}, page ? async () => pageBody(page.status, page.html) : this.o.fetchPage!);
     } catch (e) {
       if (e instanceof PageError) throw new WatchError(400, 'cannot_read', e.message);
       throw e;
@@ -152,6 +160,16 @@ export class WatchService {
     await this.o.db.asUser(userId, (q) => q('update public.watch_hits set seen = true where not seen'));
   }
 
+  /** 아이폰이 읽어 온 중고나라 페이지로 확인한다. 같은 감시를 동시에 보내도 차례로 처리한다. */
+  async submit(userId: string, id: string, page: PhonePage) {
+    const found = await this.o.db.asService(async (q) => {
+      const [w] = await q<Row>("select * from public.watches where id = $1 and user_id = $2 and kind = 'joongna' and status = 'active' for update", [id, userId]);
+      if (w) await this.save(q, w, await this.look(w, async () => pageBody(page.status, page.html)));
+      return Boolean(w);
+    });
+    if (!found) throw new WatchError(404, 'not_found', '감시를 찾을 수 없어요');
+  }
+
   /** 확인할 때가 된 것을 모두 확인한다. 동시에 두 번 돌지 않는다. */
   runDue(): Promise<number> {
     return (this.running ??= this.run().finally(() => { this.running = null; }));
@@ -163,48 +181,48 @@ export class WatchService {
       const rows = await this.o.db.asService((q) =>
         q<Row>(
           `update public.watches set next_check_at = $2 where id in
-             (select id from public.watches where status = 'active' and next_check_at <= $1 order by next_check_at limit 10 for update skip locked) returning *`,
+             (select id from public.watches where status = 'active' and kind <> 'joongna' and next_check_at <= $1 order by next_check_at limit 10 for update skip locked) returning *`,
           [now.toISOString(), new Date(now.getTime() + EVERY_MIN * 60_000).toISOString()],
         ),
       );
       if (!rows.length) break;
       // 같은 사이트를 한꺼번에 두드리지 않게 차례로
       for (const w of rows) {
-        await this.one(w).catch((e) => this.o.log?.('감시 확인 실패', e));
+        await this.look(w, this.o.fetchPage!).then((r) => this.o.db.asService((q) => this.save(q, w, r))).catch((e) => this.o.log?.('감시 확인 실패', e));
         done++;
       }
     }
-    const [n] = await this.o.db.asService((q) => q<{ at: Date | string | null }>("select min(next_check_at) as at from public.watches where status = 'active'"));
+    const [n] = await this.o.db.asService((q) => q<{ at: Date | string | null }>("select min(next_check_at) as at from public.watches where status = 'active' and kind <> 'joongna'"));
     this.nextDue = n?.at ? new Date(n.at).getTime() : this.now().getTime() + 6 * 3600_000;
     return done;
   }
 
-  private async one(w: Row) {
+  /** 확인 결과, 또는 못 읽은 이유 */
+  private async look(w: Row, fetchPage: PageFetcher): Promise<Awaited<ReturnType<typeof check>> | string> {
     const spec = WatchInput.safeParse({ kind: w.kind, title: w.title, ...w.params });
-    let r: Awaited<ReturnType<typeof check>> | null = null;
-    let error = '감시 조건을 읽지 못했어요';
-    if (spec.success) {
-      try { r = await check(spec.data, w.state, this.o.fetchPage!); } catch (e) {
-        if (!(e instanceof PageError)) this.o.log?.('감시 확인 오류', e);
-        error = e instanceof PageError ? e.message : '확인하지 못했어요';
-      }
+    if (!spec.success) return '감시 조건을 읽지 못했어요';
+    try { return await check(spec.data, w.state, fetchPage); } catch (e) {
+      if (e instanceof PageError) return e.message;
+      this.o.log?.('감시 확인 오류', e);
+      return '확인하지 못했어요';
     }
-    await this.o.db.asService(async (q) => {
-      if (r) {
-        const ok = await q('update public.watches set state = $2::jsonb, checked_at = $3, fails = 0, error = null where id = $1 returning id', [w.id, JSON.stringify(r.state), this.now().toISOString()]);
-        if (ok.length) await addHits(q, w, r.hits, false);
-        return;
-      }
-      const stop = w.fails + 1 >= MAX_FAILS;
-      const ok = await q("update public.watches set fails = fails + 1, error = $2, status = case when $3::boolean then 'paused' else status end where id = $1 returning id", [w.id, error, stop]);
-      if (stop && ok.length) await addHits(q, w, [{ title: cut(`${w.title} 확인을 멈췄어요`, 120), detail: error, url: link(w) }], false);
-    });
+  }
+
+  private async save(q: Query, w: Row, r: Awaited<ReturnType<typeof check>> | string) {
+    if (typeof r !== 'string') {
+      const ok = await q('update public.watches set state = $2::jsonb, checked_at = $3, fails = 0, error = null where id = $1 returning id', [w.id, JSON.stringify(r.state), this.now().toISOString()]);
+      if (ok.length) await addHits(q, w, r.hits, false);
+      return;
+    }
+    const stop = w.fails + 1 >= MAX_FAILS;
+    const ok = await q("update public.watches set fails = fails + 1, error = $2, status = case when $3::boolean then 'paused' else status end where id = $1 returning id", [w.id, r, stop]);
+    if (stop && ok.length) await addHits(q, w, [{ title: cut(`${w.title} 확인을 멈췄어요`, 120), detail: r, url: link(w) }], false);
   }
 }
 
 const link = (w: Row) => (w.kind === 'joongna' ? joongnaUrl(String(w.params.keyword)) : String(w.params.url));
 
-async function addHits(q: Parameters<Parameters<Db['asService']>[0]>[0], w: Row, hits: Hit[], seen: boolean) {
+async function addHits(q: Query, w: Row, hits: Hit[], seen: boolean) {
   for (const h of hits) await q('insert into public.watch_hits (watch_id, user_id, title, detail, url, seen) values ($1,$2,$3,$4,$5,$6)', [w.id, w.user_id, h.title, h.detail, h.url, seen]);
 }
 

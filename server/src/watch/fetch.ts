@@ -116,6 +116,13 @@ export function robotsAllow(txt: string, path: string): boolean {
   return best.allow;
 }
 
+export function pageBody(status: number, body: string): string {
+  if (status === 404 || status === 410) throw new PageError('페이지가 없어졌어요');
+  if ([401, 403, 418, 429].includes(status)) throw new PageError('사이트가 자동 확인을 막고 있어요');
+  if (status < 200 || status >= 300) throw new PageError(`사이트가 응답하지 않아요 (${status})`);
+  return body;
+}
+
 export type PageFetcher = (url: string) => Promise<string>;
 
 /** 사이트가 자동 접속을 허용한 공개 페이지만 읽는다. 로그인·봇 확인은 우회하지 않는다. */
@@ -146,10 +153,7 @@ export function pageFetcher(get: (u: URL, s: AbortSignal) => Promise<Raw> = getO
     const signal = AbortSignal.timeout(TIMEOUT_MS);
     try {
       const r = await follow(safeUrl(raw), signal, true);
-      if (r.status === 404 || r.status === 410) throw new PageError('페이지가 없어졌어요');
-      if ([401, 403, 418, 429].includes(r.status)) throw new PageError('사이트가 자동 확인을 막고 있어요');
-      if (r.status < 200 || r.status >= 300) throw new PageError(`사이트가 응답하지 않아요 (${r.status})`);
-      return r.body;
+      return pageBody(r.status, r.body);
     } catch (e) {
       if (e instanceof PageError) throw e;
       throw new PageError(signal.aborted ? '사이트 응답이 너무 늦어요' : '사이트에 연결하지 못했어요');

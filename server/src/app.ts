@@ -143,7 +143,8 @@ export function createApp(deps: AppDeps) {
   app.use(secureHeaders());
   const smallLimit = bodyLimit({ maxSize: 64 * 1024, onError: () => { throw jsonError(400, 'too_large', '요청이 너무 큽니다'); } });
   const chatLimit = bodyLimit({ maxSize: CHAT_MAX_BYTES, onError: () => { throw jsonError(400, 'too_large', '사진·파일이 너무 커요 (모두 합쳐 8MB까지)'); } });
-  app.use((c, next) => (c.req.path === '/v1/chat' && c.req.method === 'POST' ? chatLimit(c, next) : smallLimit(c, next)));
+  const pageLimit = bodyLimit({ maxSize: 4_000_000, onError: () => { throw jsonError(400, 'too_large', '페이지가 너무 커요'); } });
+  app.use((c, next) => (c.req.method === 'POST' && c.req.path === '/v1/chat' ? chatLimit(c, next) : c.req.method === 'POST' && /^\/v1\/watches(\/[^/]+\/page)?$/.test(c.req.path) ? pageLimit(c, next) : smallLimit(c, next)));
 
   app.onError((err, c) => {
     if (err instanceof HTTPException) return err.getResponse();
