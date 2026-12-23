@@ -21,6 +21,9 @@ import type { GoogleLinks } from './google/service.js';
 import { calendarTools, gmailTools, googleRoutes } from './google/routes.js';
 import { mailDigestRoutes } from './google/digest.js';
 import { suggestRoutes } from './google/suggest.js';
+import { watchRoutes } from './watch/routes.js';
+import { WatchService } from './watch/service.js';
+import { WATCH_TOOLS } from './watch/tools.js';
 import { AppService } from './apps/service.js';
 import { appBuilderTool, appRoutes } from './apps/routes.js';
 import type { AppUpdates } from './updates/service.js';
@@ -51,6 +54,8 @@ export interface AppDeps {
   updateSourcePath?: string;
   /** 지메일·구글 캘린더 연결. 없으면 꺼짐. */
   google?: GoogleLinks;
+  /** 주기적 감시. 없으면 기본으로 만든다(정해진 때 확인은 start() 를 부른 서버에서만 돈다). */
+  watches?: WatchService;
   /** 카카오 로컬 API REST 키(폰 조작 장소 검색). 없으면 기기 검색 */
   kakaoRestKey?: string;
   /** AI 팀 채널. 없으면 기본으로 만든다(테스트에서 주입 가능). */
@@ -146,6 +151,8 @@ export function createApp(deps: AppDeps) {
     return c.json({ error: { code: 'internal', message: '서버 오류가 발생했어요. 잠시 후 다시 시도해 주세요.' } }, 500);
   });
 
+  const watches = deps.watches ?? new WatchService({ db, now, log });
+  app.get('/health/watch', async (c) => c.json(await watches.probe()));
   app.get('/health', (c) => c.json({ ok: true }));
 
   // ── 사용자 AI 계정 연결: OpenRouter 가 로그인 후 이 주소로 돌려보낸다(인증 없음, state 로 사용자 확인) ──
@@ -198,6 +205,7 @@ export function createApp(deps: AppDeps) {
   suggestRoutes(app, deps.google, { db, prices, routerFor, now, log });
   if (deps.updates) updateRoutes(app, deps.updates, deps.updateSourcePath ?? '', deps.publicBaseUrl);
   if (deps.updates) teamUpdateRoutes(app, deps.updates, team.store);
+  watchRoutes(app, watches);
   phoneRoutes(app, { db, prices, routerFor, kakaoRestKey: deps.kakaoRestKey, now, log });
   mcpAppRoutes(app, mcp);
 
@@ -341,6 +349,7 @@ export function createApp(deps: AppDeps) {
       DOCUMENT_TOOL,
       imageTool(),
       ...ASSISTANT_TOOLS,
+      ...WATCH_TOOLS,
       appBuilderTool(apps, userId),
       ...(canUpdate ? [APP_UPDATE_TOOL] : []),
       ...(services.includes('coupang') ? [SHOP_TOOL] : []),

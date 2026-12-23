@@ -125,6 +125,10 @@ export function describeActions(actions: AssistantAction[] | null): string {
         case 'open_service': return `[${a.service} 바로 열기 카드: ${a.title}]`;
         case 'phone_task': return `[폰 조작 카드: ${a.command}]`;
         case 'document': return `[PDF 문서 카드: ${a.title}]`;
+        case 'watch': return `[감시 카드: ${a.detail}]`;
+        case 'routine': return `[반복 알림 카드: ${a.title} ${a.time}]`;
+        case 'open_link': return `[${a.name} 화면 열기 카드: ${a.title}]`;
+        case 'calendar_cleanup': return '[중복 일정 정리 카드]';
         case 'image': return `[그림 카드: ${a.title}]`;
         case 'app': return `[${a.edit ? '기능 고치기' : '기능 만들기'} 카드: ${a.name}]`;
       }

@@ -1,0 +1,13 @@
+# 무료 서버는 쓰지 않으면 잠든다. 30분마다 깨워 "주기적 감시"를 확인하게 한다(비밀 값 없음).
+name: 감시 깨우기
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: curl -fsS --retry 6 --retry-all-errors --retry-delay 10 -m 60 https://aibiseo.onrender.com/health

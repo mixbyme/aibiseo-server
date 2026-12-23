@@ -12,6 +12,7 @@ cd "$TMP/pub"
 git checkout -q -B main
 git rm -rq --ignore-unmatch . >/dev/null 2>&1 || true
 git -C "$OLDPWD" archive HEAD server supabase .dockerignore | tar -x -C .
+mkdir -p .github/workflows && cp server/deploy/wake.yml .github/workflows/wake.yml   # 주기적 감시용 깨우기(공개 저장소는 무료)
 git add -A
 if git diff --cached --quiet; then echo "바뀐 것 없음"; else
   git -c user.name="AIBiseo Dev" -c user.email="dev@aibiseo.local" commit -qm "서버 $(git -C "$OLDPWD" rev-parse --short HEAD)"

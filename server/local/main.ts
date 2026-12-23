@@ -23,6 +23,7 @@ import { testMode } from '../src/usage.js';
 import { buildSms } from '../src/sms.js';
 import { relaxRunLimits } from '../src/team/orchestrator.js';
 import { AppUpdates } from '../src/updates/service.js';
+import { WatchService } from '../src/watch/service.js';
 import * as repo from '../src/repo.js';
 import { execFileSync } from 'node:child_process';
 
@@ -139,12 +140,15 @@ const updates = new AppUpdates({
   },
 });
 updates.watch();
+const watches = new WatchService({ db, log: (m, e) => console.error(m, e ?? '') });
+watches.start();
 const sidestorePath = `/sidestore/${sidestoreKey}/source.json`;
 
 app.route(
   '/',
   createApp({
     updates,
+    watches,
     updateSourcePath: sidestorePath,
     db,
     // 로컬 인증 서버가 발급한 HS256 토큰만 받는다(JWKS 는 쓰지 않는다).
@@ -188,6 +192,7 @@ const server = serve({ fetch: app.fetch, port: env.PORT, hostname: env.HOST }, (
 
 
 const shutdown = () => {
+  watches.stop();
   server.close();
   void db.close().finally(() => process.exit(0));
 };

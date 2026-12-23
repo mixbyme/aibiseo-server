@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { WatchSpec } from '../watch/service.js';
 import type { ToolDef } from './types.js';
 
 /**
@@ -19,7 +20,11 @@ export type AssistantAction =
   | { kind: 'open_service'; service: LinkService; title: string; query?: string; steps?: string[] }
   | { kind: 'phone_task'; command: string; title: string }
   | { kind: 'document'; title: string; content: string }
-  | { kind: 'image'; title: string; prompt: string; url: string };
+  | { kind: 'image'; title: string; prompt: string; url: string }
+  | { kind: 'watch'; title: string; detail: string; spec: WatchSpec }
+  | { kind: 'routine'; title: string; time: string; days: number[]; url?: string }
+  | { kind: 'open_link'; title: string; name: string; url: string; steps: string[] }
+  | { kind: 'calendar_cleanup'; title: string };
 
 /** 외부 연결 API 가 없어 "앱·웹 화면 바로 열기"로 연결하는 서비스 */
 export const LINK_SERVICES = {
