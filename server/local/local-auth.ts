@@ -281,7 +281,7 @@ export function localAuth(opts: LocalAuthOptions) {
     if (!ok) return fail(c, 429, 'over_sms_send_rate_limit', '인증번호는 1분에 한 번, 하루 5번까지 받을 수 있어요.');
     otpByIp.set(ip, [...recent, t]);
     try {
-      await opts.sendSms(phone, `[파우치] 인증번호 ${code} (5분 안에 입력). 다른 사람에게 알려 주지 마세요.`);
+      await opts.sendSms(phone, `[토독] 인증번호 ${code} (5분 안에 입력). 다른 사람에게 알려 주지 마세요.`);
     } catch (e) {
       console.error('인증 문자 실패', e instanceof Error ? e.message : '');
       return fail(c, 502, 'sms_send_failed', '인증 문자를 보내지 못했어요. 잠시 후 다시 해 주세요.');

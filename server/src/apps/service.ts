@@ -36,7 +36,7 @@ const MAX_APPS = 60;
 const MAX_HTML = 400_000;
 const MAX_DATA = 256_000;
 
-const BUILDER_PROMPT = `너는 아이폰 앱 "파우치" 안에 들어갈 작은 기능(미니 앱)을 만드는 개발자다.
+const BUILDER_PROMPT = `너는 아이폰 앱 "토독" 안에 들어갈 작은 기능(미니 앱)을 만드는 개발자다.
 결과는 하나의 완성된 HTML 파일(<!DOCTYPE html> 부터 </html> 까지)만 출력한다. 설명·마크다운 금지.
 
 규칙

@@ -89,7 +89,7 @@ export class AiConnections {
     url.searchParams.set('code_challenge', challenge);
     url.searchParams.set('code_challenge_method', 'S256');
     url.searchParams.set('state', state);
-    url.searchParams.set('key_label', '파우치 앱');
+    url.searchParams.set('key_label', '토독 앱');
     return { url: url.toString() };
   }
 
