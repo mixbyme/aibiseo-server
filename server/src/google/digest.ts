@@ -66,7 +66,7 @@ export function parseDigest(text: string, mails: MailSummary[]): MailTodo[] | nu
   }).slice(0, 7);
 }
 
-interface Deps {
+export interface LightDeps {
   db: Db;
   prices: PriceBook;
   routerFor: (userId: string) => Promise<{ router: AiRouter; ownKey: boolean }>;
@@ -74,9 +74,40 @@ interface Deps {
   log: (msg: string, err?: unknown) => void;
 }
 
+/** 최근 3일 받은 편지(광고·소셜 제외) */
+export const RECENT_MAIL = 'in:inbox newer_than:3d -category:promotions -category:social';
+
+export const mailText = (m: MailSummary) =>
+  `${m.unread ? '(안 읽음) ' : ''}${m.date}\n보낸 사람: ${m.from}\n제목: ${m.subject}\n미리보기: ${m.snippet.slice(0, 300)}`;
+
+/** 가벼운 모델에게 한 번 묻고 사용량을 남긴다 */
+export async function askLight(deps: LightDeps, router: AiRouter, userId: string, system: string, content: string, signal: AbortSignal): Promise<string> {
+  const started = Date.now();
+  let text = '';
+  let usage: Usage = ZERO_USAGE;
+  let model = '';
+  let provider = '';
+  let cost: number | undefined;
+  for await (const { event, spec } of router.prefer('auto', { maxTokens: 2000 }).stream('light', { system, messages: [{ role: 'user', content }], fast: true }, signal)) {
+    provider = spec.provider;
+    model = spec.model;
+    if (event.type === 'text') text += event.text;
+    else if (event.type === 'done') {
+      usage = event.usage;
+      model = event.model;
+      cost = event.costUsd;
+    }
+  }
+  await recordUsage(deps.db, {
+    userId, conversationId: null, provider: provider as never, model, tier: 'light', usage,
+    costUsd: cost ?? deps.prices.cost(usage, model), latencyMs: Date.now() - started, status: 'ok',
+  }).catch((e) => deps.log('사용량 기록 실패', e));
+  return text;
+}
+
 /** 메일 확인: 최근 받은 편지를 AI 가 살펴보고 챙길 일을 골라 준다. 메일 내용은 저장하지 않는다. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function mailDigestRoutes(app: Hono<any>, google: GoogleLinks, deps: Deps) {
+export function mailDigestRoutes(app: Hono<any>, google: GoogleLinks, deps: LightDeps) {
   const err = (status: 409 | 429 | 502 | 503 | 400 | 403 | 404, code: string, message: string) =>
     new HTTPException(status, { res: Response.json({ error: { code, message } }, { status }) });
 
@@ -89,7 +120,7 @@ export function mailDigestRoutes(app: Hono<any>, google: GoogleLinks, deps: Deps
     }
     let mails: MailSummary[];
     try {
-      mails = await google.searchMail(userId, 'in:inbox newer_than:3d -category:promotions -category:social', 15);
+      mails = await google.searchMail(userId, RECENT_MAIL, 15);
     } catch (e) {
       if (e instanceof GoogleError) throw err(e.status, e.code, e.message);
       throw e;
@@ -98,32 +129,11 @@ export function mailDigestRoutes(app: Hono<any>, google: GoogleLinks, deps: Deps
     if (!mails.length) return c.json({ checked: 0, unread: 0, items: [] });
     if (router.candidates('light').length === 0) throw err(503, 'no_provider', 'AI 를 쓸 수 없어요');
 
-    const started = Date.now();
-    let text = '';
-    let usage: Usage = ZERO_USAGE;
-    let model = '';
-    let provider = '';
-    let cost: number | undefined;
-    const content = mails.map((m, i) => `[${i + 1}]${m.unread ? ' (안 읽음)' : ''} ${m.date}\n보낸 사람: ${m.from}\n제목: ${m.subject}\n미리보기: ${m.snippet.slice(0, 300)}`).join('\n\n');
-    try {
-      for await (const { event, spec } of router.prefer('auto', { maxTokens: 2000 }).stream('light', { system: digestPrompt(deps.now()), messages: [{ role: 'user', content }], fast: true }, c.req.raw.signal)) {
-        provider = spec.provider;
-        model = spec.model;
-        if (event.type === 'text') text += event.text;
-        else if (event.type === 'done') {
-          usage = event.usage;
-          model = event.model;
-          cost = event.costUsd;
-        }
-      }
-    } catch (e) {
+    const content = mails.map((m, i) => `[${i + 1}] ${mailText(m)}`).join('\n\n');
+    const text = await askLight(deps, router, userId, digestPrompt(deps.now()), content, c.req.raw.signal).catch((e) => {
       deps.log('메일 확인 실패', e);
       throw err(502, 'ai_failed', 'AI 가 메일을 살펴보지 못했어요. 잠시 후 다시 해 주세요.');
-    }
-    await recordUsage(deps.db, {
-      userId, conversationId: null, provider: provider as never, model, tier: 'light', usage,
-      costUsd: cost ?? deps.prices.cost(usage, model), latencyMs: Date.now() - started, status: 'ok',
-    }).catch((e) => deps.log('사용량 기록 실패', e));
+    });
     const items = parseDigest(text, mails);
     if (!items) throw err(502, 'ai_failed', 'AI 가 메일을 정리하지 못했어요. 잠시 후 다시 해 주세요.');
     return c.json({ checked: mails.length, unread, items });

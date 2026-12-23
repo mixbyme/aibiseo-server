@@ -20,6 +20,7 @@ import { ASSISTANT_TOOLS, LINK_SERVICE_IDS, openServiceTool, PHONE_TASK_TOOL, SH
 import type { GoogleLinks } from './google/service.js';
 import { calendarTools, gmailTools, googleRoutes } from './google/routes.js';
 import { mailDigestRoutes } from './google/digest.js';
+import { suggestRoutes } from './google/suggest.js';
 import { AppService } from './apps/service.js';
 import { appBuilderTool, appRoutes } from './apps/routes.js';
 import type { AppUpdates } from './updates/service.js';
@@ -194,6 +195,7 @@ export function createApp(deps: AppDeps) {
   appRoutes(app, apps);
   if (deps.google) googleRoutes(app, deps.google);
   if (deps.google) mailDigestRoutes(app, deps.google, { db, prices, routerFor, now, log });
+  suggestRoutes(app, deps.google, { db, prices, routerFor, now, log });
   if (deps.updates) updateRoutes(app, deps.updates, deps.updateSourcePath ?? '', deps.publicBaseUrl);
   if (deps.updates) teamUpdateRoutes(app, deps.updates, team.store);
   phoneRoutes(app, { db, prices, routerFor, kakaoRestKey: deps.kakaoRestKey, now, log });
